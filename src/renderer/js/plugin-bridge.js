@@ -15,6 +15,7 @@ import {
 } from './playback.js';
 import {
   appendSongsToQueue,
+  appendToOnlinePlaylistQueue,
   moveSongToNext,
   playSingleTrackInQueue,
   removeSongFromQueue,
@@ -206,6 +207,13 @@ async function executeHostAction(pluginId, method, params = {}) {
       const tracks = Array.isArray(params.tracks) ? params.tracks : [];
       const pluginTracks = tracks.filter((s) => s?.path?.startsWith('dream-track://'));
       if (pluginTracks.length > 0) window.dreamApi.plugins?.registerTracks(pluginTracks);
+      if (
+        state.activeQueue?.type === 'online-playlist' &&
+        state.activeQueue.pluginId === pluginId &&
+        state.activeQueue.id
+      ) {
+        return appendToOnlinePlaylistQueue(pluginId, state.activeQueue.id, tracks);
+      }
       return appendSongsToQueue(tracks);
     }
     case 'queue.remove': {
