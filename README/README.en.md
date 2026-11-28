@@ -24,7 +24,7 @@ Dreamisle is a local-first music player built with Electron. The core applicatio
 - **Menu bar lyrics (macOS)**: Displays the current lyric line next to the status item (falling back to title/artist when untimed); toggle via `Cmd+Option+T`, tray menu, or Settings.
 - **Playback statistics**: Hold Left `Shift` for 0.5s to view audio quality tiers (Hi-Res / SQ / HQ), full-play/loop counts, total plays, daily average, and a clickable song ranking (preserving metadata snapshots for plugin tracks as well).
 - **10-band equalizer**: 31 Hz–16 kHz, ±12 dB using a cascaded 31 Hz lowshelf + 62 Hz–8 kHz peaking + 16 kHz highshelf topology, 12 built-in presets, and response-aware auto preamp; merges plugin-contributed EQ presets; fully bypassed when disabled.
-- **Mini mode and fullscreen**: `F5` toggles a 300×340 fixed mini window (cover, metadata, 4-line lyrics, scrubber, controls); `F11` (`Ctrl+Cmd+F` on macOS) or the titlebar/player-bar button toggles app fullscreen.
+- **Mini mode and fullscreen**: `F5` toggles a 300×340 fixed mini window (cover, metadata, 4-line lyrics, scrubber, controls); `F11` (`Ctrl+Cmd+F` on macOS) or the titlebar button toggles app fullscreen.
 - **Plugin ecosystem**: Install plugins from a local folder or `.zip` / `.dplugin` archive under **Settings → 05 · Plugins & Extensions**. Each enabled plugin runs in its own isolated Electron `utilityProcess` behind an explicit permission gate (host allowlists, OS-encrypted `safeStorage` secrets, playback/queue/library/playlist APIs, jailed private file storage, and declarative UI slots) with zero renderer JS/DOM injection. See the full [`dreamisle-plugin-sdk` documentation](../packages/dreamisle-plugin-sdk/README.en.md).
 - **System integration & performance mode**: Windows SMTC media keys and flyout; cover-driven ambient lighting; auto-hiding player bar; scroll wheel over cover for volume; performance mode disables blur and continuous animations; full Chinese / English UI.
 
@@ -46,7 +46,7 @@ This project does not currently publish official binary releases. Installers are
 ## Usage
 
 1. On first launch, add one or more music folders when prompted (skipped if an online music-source plugin is already enabled).
-2. Use the player bar buttons to open the play queue, Cover Flow albums, or fullscreen; right-click any song for queue, playlist, or plugin extension actions.
+2. Use the player bar buttons to open the play queue or Cover Flow albums; right-click any song for queue, playlist, or plugin extension actions.
 3. Hold Left `Ctrl` for playlists, folder view, and plugin drawer sections; hold Left `Alt` for the play queue; hold Left `Shift` for playback statistics.
 4. Press `Ctrl+,` / `Cmd+,` to open Settings for appearance, library, desktop/taskbar/menu bar lyrics, equalizer, and plugins.
 

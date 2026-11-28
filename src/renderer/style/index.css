@@ -839,31 +839,7 @@ body.performance-mode .viz-tooltip {
   fill: none;
 }
 
-/* 传输条右侧：全屏与专辑入口（与左侧歌曲信息对称，对齐右边距 26px） */
-.bar-fullscreen-btn {
-  position: absolute;
-  right: 76px;
-  top: 55px;
-}
-
-.bar-fullscreen-btn.active {
-  background: var(--row-on);
-  color: var(--accent);
-  opacity: 1;
-}
-
-.icon-fs-exit {
-  display: none;
-}
-
-body.is-fullscreen .icon-fs-enter {
-  display: none;
-}
-
-body.is-fullscreen .icon-fs-exit {
-  display: block;
-}
-
+/* 传输条右侧：专辑入口（与左侧歌曲信息对称，对齐右边距 26px） */
 .bar-albums-btn {
   position: absolute;
   right: 26px;
@@ -1400,7 +1376,6 @@ body.mini-mode .bar-thumb,
 body.mini-mode #btnMode,
 body.mini-mode #btnPlaylist,
 body.mini-mode #btnAlbums,
-body.mini-mode #btnBarFullscreen,
 body.mini-mode .albums-overlay,
 body.mini-mode .custom-titlebar,
 body.mini-mode .playlist-drawer,
@@ -1602,6 +1577,7 @@ body:not(.albums-open) .titlebar-controls svg {
 .titlebar-btn {
   width: 46px;
   height: 100%;
+  padding: 0;
   background: transparent;
   border: none;
   color: inherit;
@@ -1613,6 +1589,22 @@ body:not(.albums-open) .titlebar-controls svg {
     background-color 0.2s ease,
     color 0.2s ease;
   outline: none;
+}
+
+.titlebar-btn svg {
+  display: block;
+}
+
+.titlebar-btn .icon-fs-exit {
+  display: none;
+}
+
+body.is-fullscreen .titlebar-btn .icon-fs-enter {
+  display: none;
+}
+
+body.is-fullscreen .titlebar-btn .icon-fs-exit {
+  display: block;
 }
 
 .titlebar-btn:hover {

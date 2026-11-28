@@ -18,7 +18,7 @@ import {
   btnMode,
   btnAlbums,
   btnFullscreen,
-  btnBarFullscreen,
+  btnTitleSettings,
   contextMenu,
 } from './dom.js';
 import {
@@ -144,11 +144,6 @@ window.addEventListener('DOMContentLoaded', async () => {
       btnFullscreen.title = label;
       btnFullscreen.setAttribute('aria-pressed', String(isFs));
     }
-    if (btnBarFullscreen) {
-      btnBarFullscreen.title = label;
-      btnBarFullscreen.classList.toggle('active', isFs);
-      btnBarFullscreen.setAttribute('aria-pressed', String(isFs));
-    }
   };
 
   const handleFullscreenToggle = (e) => {
@@ -156,7 +151,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.dreamApi.toggleFullscreen();
   };
   if (btnFullscreen) btnFullscreen.addEventListener('click', handleFullscreenToggle);
-  if (btnBarFullscreen) btnBarFullscreen.addEventListener('click', handleFullscreenToggle);
+  if (btnTitleSettings) {
+    btnTitleSettings.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSettings();
+    });
+  }
   window.addEventListener('dreamisle:language-changed', syncFullscreenUi);
 
   initMouseFollow();
