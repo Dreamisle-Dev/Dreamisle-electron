@@ -1,6 +1,6 @@
 # Dreamisle
 
-Dreamisle is a local music player built with Electron. It plays local audio files and does not provide online music services.
+Dreamisle is a local-first music player built with Electron. The core application focuses on offline local playback with no built-in online music services, while offering a process-isolated plugin system for optional third-party extensions (music sources, lyrics providers/transformers, playback controllers, declarative UI extensions, and EQ presets) with zero extra processes or UI clutter when no plugins are enabled.
 
 - Platforms: Windows 10/11 (x64), macOS 12+ (Intel / Apple Silicon)
 - UI languages: Simplified Chinese / English
@@ -9,26 +9,24 @@ Dreamisle is a local music player built with Electron. It plays local audio file
 [中文](../README.md) | English
 
 ![App screenshot](../img/img1.png)
+![music album](../img/img2.png)
 
 ## Features
 
-- **Local library**: Recursively scans configured music folders; supports MP3, FLAC, WAV (`.wav`/`.wave`), OGG (`.ogg`/`.oga`), Opus, M4A/M4B, AAC, WebM Audio (`.weba`), and Matroska Audio (`.mka`); reads title, artist, album, bitrate, sample rate, bit depth, and embedded cover art via `music-metadata`.
-- **Playback**: List loop, single loop, and shuffle; persists volume, playback progress, and play mode.
-- **Play queue**: The button in the player bar opens the current queue. Right-click a song for Play next / Add to queue / Remove from queue; drag to reorder and clear the queue; the queue is restored on restart.
-- **Playlists**: Create, rename, and delete playlists; add songs via the context menu and drag to reorder; clicking a playlist uses its songs as the play queue.
-- **Folder view**: Builds a folder tree from the configured library roots; a parent folder includes the songs of its subfolders. Clicking a folder uses its entire subtree as the play queue without creating a playlist.
-- **Lyrics**: Prefers an adjacent same-name `.lrc`, then embedded lyrics; bilingual splitting, same-timestamp merging, enhanced word-level timestamps, and `[offset:]` adjustment are powered by the standalone open-source module [universal-lyric-parser](https://github.com/Dreameisle-Dev/universal-lyric-parser), with a translation toggle, click-to-seek, and horizontal scrolling for long lines. Credit lines (lyricist, composer, producer, sponsors, copyright and platform translation notices) and song title/artist headers are stripped automatically by the standalone open-source library [lyrics-without-credits](https://github.com/Dreameisle-Dev/lyrics-without-credits) — contributions for missed or false-positive lines are welcome there.
-- **Desktop lyrics**: Always-on-top overlay; adjustable background/text opacity, color, and font; single-line or double-line display (the second line prefers the translation and falls back to the next lyric); optional click-through, which can be disabled to drag the window; toggle with `Ctrl+Alt+L` / `Cmd+Option+L` or from Settings.
-- **Taskbar lyrics (Windows 10/11)**: Powered by the standalone open-source module [electron-taskbar-widget](https://github.com/Dreameisle-Dev/electron-taskbar-widget), showing cover art and two lyric lines in free taskbar space; font, weight, and color are configurable; toggle with `Ctrl+Alt+T`, the tray menu, or Settings.
-- **Menu bar lyrics (macOS)**: Shows the current lyric line next to the status item; falls back to title/artist when there are no timed lyrics; long lines are truncated; toggle with `Cmd+Option+T`, the tray menu, or Settings.
-- **Search and sorting**: Sort by title/artist or shuffle; real-time filtering; an A-Z# index (Chinese sorted by pinyin) in title/artist modes.
-- **Playback statistics**: Hold Left `Shift` for 0.5s; shows quality tiers (Hi-Res / SQ / HQ), full-play/loop counts, total plays, daily average, and a song ranking.
-- **10-band equalizer**: 31 Hz–16 kHz, ±12 dB, 9 presets and an auto preamp; bypassed when disabled.
-- **Mini mode**: `F5` toggles a 300×340 fixed window with cover, track info, current/next lyric, progress, and controls.
-- **System media controls (Windows)**: SMTC media keys and the system media flyout (cover, track info, progress).
-- **Interface**: Cover-driven background and glow; auto-hiding playback bar; mouse wheel over the cover adjusts volume.
-- **Performance mode**: Disables background blur and the ambient, disc, and spectrum animations, reducing load on integrated or older GPUs.
-- **Chinese/English UI**: Interface copy and help are available in both languages.
+- **Local library**: Recursively scans configured music folders; supports MP3, FLAC, WAV (`.wav`/`.wave`), OGG (`.ogg`/`.oga`), Opus, M4A/M4B, AAC, WebM Audio (`.weba`), and Matroska Audio (`.mka`); reads title, artist, album, bitrate, sample rate, bit depth, and embedded cover art via `music-metadata`, cached to disk thumbnails over `dream-thumb://`.
+- **Playback**: List loop, single loop, and shuffle-bag randomization; persists volume, playback progress, and play mode.
+- **Play queue**: Open from the player bar or by holding Left `Alt` for 0.5s. Right-click a song for Play next / Add to queue / Remove from queue; supports locating the current track, drag-to-reorder, real-time search filtering, an A-Z# index (Chinese sorted by pinyin), and clearing; queue and sort mode restore across restarts.
+- **Playlists and folder view**: Hold Left `Ctrl` for 0.5s to manage custom playlists (create, rename, delete, drag/right-click to add local or plugin tracks) and browse a folder tree generated from your configured library roots.
+- **Albums (Cover Flow)**: Press `A` or use the player bar / drawer entry for a 3D Cover Flow stage with keyboard/wheel/scrubber navigation, search filtering, flip-to-tracklist playback, and optional source tabs when music-source plugins are enabled.
+- **Lyrics**: Prefers an adjacent same-name `.lrc` (auto-detecting UTF-8/UTF-16/GBK/Shift_JIS encodings), then embedded lyrics; bilingual splitting, same-timestamp merging, enhanced word-level timestamps, and `[offset:]` adjustment are powered by [universal-lyric-parser](https://github.com/Dreameisle-Dev/universal-lyric-parser), with a translation toggle, click-to-seek, and horizontal scrolling for long lines. Credit lines and title/artist headers are stripped automatically by [lyrics-without-credits](https://github.com/Dreameisle-Dev/lyrics-without-credits).
+- **Desktop lyrics**: Always-on-top overlay; adjustable background/text opacity, color, and font; single-line or double-line display (second line prefers translation, falling back to the next lyric); optional click-through (disable to drag); toggle via `Ctrl+Alt+L` / `Cmd+Option+L` or Settings.
+- **Taskbar lyrics (Windows 10/11)**: Powered by [electron-taskbar-widget](https://github.com/Dreameisle-Dev/electron-taskbar-widget), embedding cover art and two lyric lines into free taskbar space (adapting to Win10/Win11 heights and light/dark themes); configurable font, weight, and color; toggle via `Ctrl+Alt+T`, tray menu, or Settings.
+- **Menu bar lyrics (macOS)**: Displays the current lyric line next to the status item (falling back to title/artist when untimed); toggle via `Cmd+Option+T`, tray menu, or Settings.
+- **Playback statistics**: Hold Left `Shift` for 0.5s to view audio quality tiers (Hi-Res / SQ / HQ), full-play/loop counts, total plays, daily average, and a clickable song ranking (preserving metadata snapshots for plugin tracks as well).
+- **10-band equalizer**: 31 Hz–16 kHz, ±12 dB using a cascaded 31 Hz lowshelf + 62 Hz–8 kHz peaking + 16 kHz highshelf topology, 12 built-in presets, and response-aware auto preamp; merges plugin-contributed EQ presets; fully bypassed when disabled.
+- **Mini mode and fullscreen**: `F5` toggles a 300×340 fixed mini window (cover, metadata, 4-line lyrics, scrubber, controls); `F11` (`Ctrl+Cmd+F` on macOS) or the titlebar/player-bar button toggles app fullscreen.
+- **Plugin ecosystem**: Install plugins from a local folder or `.zip` / `.dplugin` archive under **Settings → 05 · Plugins & Extensions**. Each enabled plugin runs in its own isolated Electron `utilityProcess` behind an explicit permission gate (host allowlists, OS-encrypted `safeStorage` secrets, playback/queue/library/playlist APIs, jailed private file storage, and declarative UI slots) with zero renderer JS/DOM injection. See the full [`dreamisle-plugin-sdk` documentation](../packages/dreamisle-plugin-sdk/README.en.md).
+- **System integration & performance mode**: Windows SMTC media keys and flyout; cover-driven ambient lighting; auto-hiding player bar; scroll wheel over cover for volume; performance mode disables blur and continuous animations; full Chinese / English UI.
 
 ## Requirements
 
@@ -47,10 +45,10 @@ This project does not currently publish official binary releases. Installers are
 
 ## Usage
 
-1. On first launch, add one or more music folders when prompted.
-2. Use the list button in the player bar to open the play queue; right-click a song to add it to the queue or a playlist.
-3. Hold Left `Ctrl` to open playlists and the folder view; hold Left `Alt` to open the play queue.
-4. Settings let you toggle lyrics, switch language/theme/lyric style, and manage the equalizer and music folders.
+1. On first launch, add one or more music folders when prompted (skipped if an online music-source plugin is already enabled).
+2. Use the player bar buttons to open the play queue, Cover Flow albums, or fullscreen; right-click any song for queue, playlist, or plugin extension actions.
+3. Hold Left `Ctrl` for playlists, folder view, and plugin drawer sections; hold Left `Alt` for the play queue; hold Left `Shift` for playback statistics.
+4. Press `Ctrl+,` / `Cmd+,` to open Settings for appearance, library, desktop/taskbar/menu bar lyrics, equalizer, and plugins.
 
 ## Shortcuts
 
@@ -59,20 +57,22 @@ This project does not currently publish official binary releases. Installers are
 | Space | Play / pause |
 | Q / E | Previous / next track |
 | R | Cycle play mode (list loop / single loop / shuffle) |
+| A | Open / close albums (Cover Flow) |
 | Hold Left Alt 0.5s | Show / hide the play queue |
 | Hold Left Ctrl 0.5s | Show / hide playlists |
 | Hold Left Shift 0.5s | Show / hide playback statistics |
 | F5 | Toggle mini mode |
+| F11 / Ctrl+Cmd+F | Toggle fullscreen |
 | Ctrl+, / Cmd+, | Open settings |
 | Ctrl+Alt+L / Cmd+Option+L | Show / hide desktop lyrics |
 | Ctrl+Alt+T | Show / hide taskbar lyrics (Windows only) |
 | Cmd+Option+T | Show / hide menu bar lyrics (macOS only) |
 | H | Open / close help |
-| Esc | Close menu / overlay / drawer in order |
+| Esc | Close context menu / detail modal / settings / help / stats / drawers / albums / online explore / fullscreen in order |
 | Mouse wheel over the cover | Adjust volume |
 | Click a lyric line | Seek to that position |
 
-Note: on Windows, the taskbar lyrics shortcut (`Ctrl+Alt+T`) responds only to the left Ctrl/Alt keys to avoid conflicts with AltGr. On macOS, the hold shortcuts map to ⌥ / ⌃ / ⇧.
+Note: on Windows, `Ctrl+Alt+T` responds only to the left Ctrl/Alt keys to avoid conflicts with AltGr. On macOS, the hold shortcuts map to ⌥ / ⌃ / ⇧.
 
 ## Known limitations
 
@@ -80,36 +80,53 @@ Note: on Windows, the taskbar lyrics shortcut (`Ctrl+Alt+T`) responds only to th
 - macOS menu bar lyrics are a single line and truncate long lyrics; they do not show translations or per-word highlighting.
 - Desktop lyrics show the original text on the first line; the second line prefers the translation (subject to the translation toggle) and falls back to the next lyric. Menu bar lyrics show the original text only.
 - The equalizer affects only the app's playback path, not system audio.
+- Plugins run in isolated `utilityProcess` workers and cannot inject arbitrary JS/DOM into the renderer; all plugin UI is rendered through host-controlled declarative slots.
 - There is no auto-update; replace the installer manually.
 
 ## Data and configuration
 
-- The config file is managed by `electron-store`:
-  - Windows: `%APPDATA%\dreamisle\config.json`
-  - macOS: `~/Library/Application Support/dreamisle/config.json`
-- Lyric lookup order: adjacent same-name `.lrc` → embedded lyrics.
-- The config stores the library cache, playback progress, volume, play mode, play queue, and settings. Back it up before deleting it.
+User data directory:
+
+- Windows: `%APPDATA%\dreamisle\`
+- macOS: `~/Library/Application Support/dreamisle/`
+
+Key files and folders:
+
+- `config.json`: Managed by a custom atomic JSON store (`src/main/json-store.js`) with automatic corruption backup and recovery; stores the library cache, playback progress, volume, play mode, play queue, playlists, stats, plugin enablement, and non-secret plugin configs.
+- `cover-thumbs/`: Disk thumbnail cache served read-only over `dream-thumb://` with automatic mtime pruning.
+- `plugins/`: Installed third-party plugins.
+- `plugin-data/<pluginId>/`: Per-plugin isolated KV storage (`storage.json`), OS-encrypted secrets (`secrets.enc.json`), and jailed private files directory (`files/`).
+- `lyrics-cache/`: Cached online lyrics matched for local tracks without local/embedded lyrics.
+
+Lyrics lookup & transform order: adjacent same-name `.lrc` → embedded lyrics → (optional) enabled `lyrics-provider` plugin fallback → (optional) enabled `lyrics-transformer` plugin post-processing.
 
 ## Tech stack
 
-- Electron 40 (ESM)
+- Electron 40 (ESM, `contextIsolation: true`, `sandbox: true`)
 - Vanilla JavaScript / CSS
-- `electron-store`: settings and state persistence
+- Custom atomic JSON config store (`JsonStore` + corruption recovery)
 - `music-metadata`: audio metadata and embedded cover art
-- Web Audio API: 10 cascaded peaking BiquadFilter nodes plus an auto preamp
-- `koffi` + Win32 API: taskbar lyric positioning, DPI, theme, and other Windows integration
+- Web Audio API: shared audio graph (live FFT spectrum + 10-band lowshelf/peaking/highshelf BiquadFilter chain + response-aware auto preamp)
+- Electron `utilityProcess` + `safeStorage` + custom protocols (`dream-media://` CORS/Range stream proxy, `dream-thumb://` cover thumbnails)
+- `koffi` + Win32 API: taskbar lyric positioning, DPI, theme, and Windows integration
 
 ## Development
 
 Requirements: Node.js 22.12+ (minimum for Electron 40).
 
 ```bash
-git submodule update --init --recursive  # Fetch the lyrics-without-credits submodule if cloned without --recursive
+git submodule update --init --recursive  # Fetch submodules if cloned without --recursive
 npm ci
-npm start          # development
+npm start          # development (with startup timing logs)
 npm run build:win  # build the Windows installer
 npm run build:mac  # build the macOS DMG
 npm run format     # format src/ with Prettier
+```
+
+Run plugin SDK unit tests:
+
+```bash
+npm --prefix packages/dreamisle-plugin-sdk test
 ```
 
 - Build output goes to `dist/`.
@@ -121,23 +138,25 @@ npm run format     # format src/ with Prettier
 
 ```text
 Dreamisle-electron/
-├── README.md                  # Chinese docs
-├── README/README.en.md        # English docs
-├── build/                     # electron-builder resources (NSIS customization, macOS entitlements)
-├── img/                       # Documentation screenshots
+├── README.md                    # Chinese docs
+├── README/README.en.md          # English docs
+├── build/                       # electron-builder resources (NSIS customization, macOS entitlements)
+├── img/                         # Documentation screenshots
 ├── packages/
+│   ├── dreamisle-plugin-sdk/    # Official zero-dependency plugin SDK, validators, TS types, and developer guide
 │   ├── electron-taskbar-widget/ # Standalone open-source Windows 10/11 Electron taskbar embed engine (Git Submodule)
 │   ├── lyrics-without-credits/  # Standalone open-source lyrics credits/header filter (Git Submodule)
 │   └── universal-lyric-parser/  # Standalone open-source bilingual & word-level LRC parser (Git Submodule)
 └── src/
-    ├── main/                  # Main process: windows, tray, library, playlists, queue persistence, IPC
-    ├── preload/               # Preload bridges (main window / desktop lyrics / taskbar lyrics)
-    ├── lyrics/                # Desktop lyrics overlay
-    ├── taskbar/               # Windows taskbar lyrics (Win32 positioning, layout, renderer, log)
-    ├── menubar/               # macOS menu bar lyrics (status item title)
-    ├── shared/                # Shared pure logic (lyrics parsing, i18n, equalizer, stats, folder grouping, queue document/style)
-    ├── renderer/              # Main window renderer (HTML / JS / CSS)
-    └── assets/                # App icon
+    ├── main/                    # Main process: windows, tray, library, playlists, queue persistence, IPC
+    │   └── plugins/             # Plugin host: scanner/installer, utilityProcess isolation, permission gate, stream proxy, storage jail
+    ├── preload/                 # Preload bridges (main window / desktop lyrics / taskbar lyrics)
+    ├── lyrics/                  # Desktop lyrics overlay
+    ├── taskbar/                 # Windows taskbar lyrics (Win32 positioning, layout, renderer, log)
+    ├── menubar/                 # macOS menu bar lyrics (status item title)
+    ├── shared/                  # Shared pure logic (lyrics parsing, i18n, equalizer, stats, album/folder grouping)
+    ├── renderer/                # Main window renderer (HTML / JS / CSS, plugin bridge & declarative UI slots)
+    └── assets/                  # App icon
 ```
 
 ## License
