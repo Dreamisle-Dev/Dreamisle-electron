@@ -181,7 +181,14 @@ export function setTaskbarLyricsSetting(enabled) {
 // 播放队列快照：跨重启恢复当前播放队列。配置可能被手改，
 // 读取和写入都归一化，只保留可播放的字段并限制长度。
 const MAX_PLAY_QUEUE_LENGTH = 1000;
-const VALID_SORT_MODES = new Set(['title', 'artist', 'random', 'custom', 'album']);
+const VALID_SORT_MODES = new Set([
+  'title',
+  'artist',
+  'random',
+  'custom',
+  'album',
+  'playlist-order',
+]);
 
 function normalizeQueueEntry(song) {
   if (!song || typeof song !== 'object' || typeof song.path !== 'string' || !song.path) return null;
@@ -197,6 +204,13 @@ function normalizeQueueEntry(song) {
     if (typeof song.trackId === 'string') entry.trackId = song.trackId;
     if (typeof song.album === 'string') entry.album = song.album;
     if (Number.isFinite(song.duration)) entry.duration = song.duration;
+    if (Number.isInteger(song.trackNo) && song.trackNo > 0) entry.trackNo = song.trackNo;
+    if (Number.isFinite(song.bitrate) && song.bitrate > 0) entry.bitrate = song.bitrate;
+    if (Number.isFinite(song.sampleRate) && song.sampleRate > 0) entry.sampleRate = song.sampleRate;
+    if (Number.isFinite(song.bitsPerSample) && song.bitsPerSample > 0) {
+      entry.bitsPerSample = song.bitsPerSample;
+    }
+    if (typeof song.codec === 'string' && song.codec) entry.codec = song.codec.slice(0, 64);
     if (typeof song.artworkUrl === 'string') entry.artworkUrl = song.artworkUrl;
     if (song.pluginMeta && typeof song.pluginMeta === 'object' && !Array.isArray(song.pluginMeta)) {
       entry.pluginMeta = song.pluginMeta;
@@ -217,6 +231,22 @@ function normalizeActiveQueue(raw) {
     raw.id.length <= 256
   ) {
     return { type: 'playlist', id: raw.id };
+  }
+  if (
+    raw.type === 'online-playlist' &&
+    typeof raw.pluginId === 'string' &&
+    raw.pluginId.length > 0 &&
+    raw.pluginId.length <= 128 &&
+    typeof raw.id === 'string' &&
+    raw.id.length > 0 &&
+    raw.id.length <= 256
+  ) {
+    return {
+      type: 'online-playlist',
+      pluginId: raw.pluginId,
+      id: raw.id,
+      ...(typeof raw.title === 'string' && raw.title ? { title: raw.title.slice(0, 200) } : {}),
+    };
   }
   if (
     raw.type === 'folder' &&

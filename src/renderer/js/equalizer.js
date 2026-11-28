@@ -70,8 +70,14 @@ function setGain(index, value) {
   commit();
 }
 
+function getPluginEqPresets() {
+  const list = state.pluginContributions?.eqPresets;
+  return Array.isArray(list) ? list : [];
+}
+
 function applyPreset(id) {
-  const preset = EQ_PRESETS.find((p) => p.id === id);
+  const preset =
+    EQ_PRESETS.find((p) => p.id === id) || getPluginEqPresets().find((p) => p.fullId === id);
   if (!preset) return;
   state.equalizer.gains = [...preset.gains];
   state.equalizer.enabled = true;
@@ -129,7 +135,7 @@ function buildFaders() {
   });
 }
 
-// 预设胶囊的文案来自 i18n，切换语言后要重建
+// 预设胶囊的文案来自 i18n，切换语言或插件 EQ 预设变更后重建
 export function renderEqPresets() {
   ensureEqUiBuilt();
   eqPresetsEl.innerHTML = '';
@@ -140,6 +146,16 @@ export function renderEqPresets() {
     btn.dataset.preset = preset.id;
     btn.textContent = t(`eq.preset.${preset.id}`);
     btn.addEventListener('click', () => applyPreset(preset.id));
+    eqPresetsEl.appendChild(btn);
+  }
+  for (const preset of getPluginEqPresets()) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'eq-preset is-plugin';
+    btn.dataset.preset = preset.fullId;
+    btn.title = preset.pluginName || preset.pluginId;
+    btn.textContent = preset.name;
+    btn.addEventListener('click', () => applyPreset(preset.fullId));
     eqPresetsEl.appendChild(btn);
   }
 }
@@ -199,7 +215,15 @@ function syncEqCurves(gains, enabled, presetLabel, preampText) {
 export function syncEqUi() {
   ensureEqUiBuilt();
   const { enabled, gains } = state.equalizer;
-  const currentId = matchPresetId(gains);
+  let currentId = matchPresetId(gains);
+  let matchedPluginPreset = null;
+  if (currentId === 'custom') {
+    matchedPluginPreset =
+      getPluginEqPresets().find(
+        (p) => Array.isArray(p.gains) && p.gains.every((g, i) => g === gains[i])
+      ) || null;
+    if (matchedPluginPreset) currentId = matchedPluginPreset.fullId;
+  }
 
   eqEnableSwitch.classList.toggle('active', enabled);
   eqEnableSwitch.setAttribute('aria-checked', String(enabled));
@@ -218,8 +242,9 @@ export function syncEqUi() {
     faderValues[i].textContent = formatDb(gain);
   });
 
-  const name =
-    currentId === 'flat'
+  const name = matchedPluginPreset
+    ? matchedPluginPreset.name
+    : currentId === 'flat'
       ? t('settings.eqFlat')
       : currentId === 'custom'
         ? t('settings.eqCustom')
@@ -260,6 +285,13 @@ export function bindEqEvents() {
     const input = e.target;
     if (!input.classList || !input.classList.contains('eq-fader')) return;
     setGain(Number(input.dataset.index), 0);
+  });
+
+  // 插件贡献的 EQ 预设变化时实时同步胶囊列表
+  window.addEventListener('dreamisle:plugin-contributions-changed', () => {
+    if (!eqUiBuilt) return;
+    renderEqPresets();
+    syncEqUi();
   });
 
   // 播放时兜底唤醒共享 AudioContext（audio-graph 内也已监听，这里保留兼容）

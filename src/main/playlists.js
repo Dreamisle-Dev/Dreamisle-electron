@@ -1,4 +1,5 @@
 import { store, getMusicFolders } from './store.js';
+import { getMainWindow } from './window.js';
 import { t } from '../shared/i18n.js';
 import {
   handleMainIpc,
@@ -22,6 +23,13 @@ function savePlaylists(playlists) {
   store.set(KEY, playlists);
 }
 
+export function notifyRendererPlaylistsChanged() {
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('playlists:changed', loadPlaylists());
+  }
+}
+
 function sanitizeName(name) {
   return typeof name === 'string' ? name.trim() : '';
 }
@@ -40,7 +48,7 @@ function nextAutoName(playlists) {
   }
 }
 
-function createPlaylist(name) {
+export function createPlaylist(name) {
   const playlists = loadPlaylists();
   if (playlists.length >= MAX_PLAYLISTS) {
     throw new Error('Playlist limit reached');
@@ -57,7 +65,7 @@ function createPlaylist(name) {
   return playlist;
 }
 
-function renamePlaylist(id, name) {
+export function renamePlaylist(id, name) {
   if (typeof id !== 'string') return { ok: false };
   const playlists = loadPlaylists();
   const cleaned = sanitizeName(name);
@@ -69,7 +77,7 @@ function renamePlaylist(id, name) {
   return { ok: true, playlist: pl };
 }
 
-function deletePlaylist(id) {
+export function deletePlaylist(id) {
   if (typeof id !== 'string') return { ok: false };
   savePlaylists(loadPlaylists().filter((p) => p.id !== id));
   return { ok: true };
@@ -110,7 +118,7 @@ function sanitizePlaylistSong(song) {
   return entry;
 }
 
-function addSongToPlaylist(id, song) {
+export function addSongToPlaylist(id, song) {
   if (typeof id !== 'string') return { ok: false, duplicate: false, playlist: null };
   const playlists = loadPlaylists();
   const pl = playlists.find((p) => p.id === id);
@@ -127,7 +135,7 @@ function addSongToPlaylist(id, song) {
   return { ok: true, duplicate: false, playlist: pl };
 }
 
-function removeSongFromPlaylist(id, songPath) {
+export function removeSongFromPlaylist(id, songPath) {
   if (typeof id !== 'string' || typeof songPath !== 'string') {
     return { ok: false, playlist: null };
   }

@@ -9,6 +9,8 @@ import {
   emitLifecyclePlaybackState,
   emitLifecycleTrackChange,
   emitLifecycleTrackComplete,
+  emitLifecycleTrackError,
+  getAggregatedContributions,
   getPluginAlbumTracks,
   getPluginConfigForUi,
   getPluginHome,
@@ -18,6 +20,10 @@ import {
   getPluginUserPlaylists,
   installPluginFolder,
   installPluginZip,
+  invokePluginCommand,
+  invokePluginContextMenuAction,
+  invokePluginDetailAction,
+  invokePluginDrawerItemClick,
   listPluginSummaries,
   pluginAuthFormSubmit,
   pluginAuthGetAccount,
@@ -26,6 +32,7 @@ import {
   pluginAuthQrStart,
   refreshInstalledPlugins,
   registerSongSnapshots,
+  resolveHostExecResponse,
   restartPlugin,
   savePluginConfigFromUi,
   searchPluginSource,
@@ -129,6 +136,23 @@ export function registerPluginIpc() {
     readPluginArtworkThumbnail(pluginId, artworkUrl, maxSize)
   );
 
+  handleMainIpc('plugins:getContributions', () => getAggregatedContributions());
+  handleMainIpc('plugins:uiContextMenuAction', (_e, pluginId, actionId, track) =>
+    wrapResult(() => invokePluginContextMenuAction(pluginId, actionId, track))
+  );
+  handleMainIpc('plugins:uiDrawerItemClick', (_e, pluginId, sectionId, itemId) =>
+    wrapResult(() => invokePluginDrawerItemClick(pluginId, sectionId, itemId))
+  );
+  handleMainIpc('plugins:uiCommand', (_e, pluginId, commandId) =>
+    wrapResult(() => invokePluginCommand(pluginId, commandId))
+  );
+  handleMainIpc('plugins:uiDetailAction', (_e, pluginId, actionId, payload) =>
+    wrapResult(() => invokePluginDetailAction(pluginId, actionId, payload))
+  );
+
+  onMainIpc('plugins:host-exec-res', (_e, payload) => {
+    resolveHostExecResponse(payload);
+  });
   onMainIpc('plugins:registerTracks', (_e, songs) => {
     registerSongSnapshots(songs);
   });
@@ -140,5 +164,8 @@ export function registerPluginIpc() {
   });
   onMainIpc('plugins:lifecycleTrackComplete', (_e, payload) => {
     emitLifecycleTrackComplete(payload);
+  });
+  onMainIpc('plugins:lifecycleTrackError', (_e, payload) => {
+    emitLifecycleTrackError(payload);
   });
 }

@@ -9,10 +9,12 @@ import {
   settingsOverlay,
 } from './dom.js';
 import { escapeHtml, formatTime } from './helpers.js';
-import { setQueue } from './playlist.js';
+import { appendToOnlinePlaylistQueue, playSingleTrackInQueue, setQueue } from './playlist.js';
 import { playSong } from './playback.js';
 import { openContextMenu } from './playlists.js';
 import { closeAlbums, toggleSettings } from './lazy-overlays.js';
+
+const PLAYLIST_PAGE_SIZE = 200;
 
 const FALLBACK_GRADIENTS = [
   'linear-gradient(145deg, #4e3b8c, #241a3e)',
@@ -32,6 +34,11 @@ let activeTab = 'explore';
 let searchQuery = '';
 let searchTimer = null;
 let loadSeq = 0;
+
+// 视图记忆：关闭浮层后保留上次浏览位置与内容，再次打开无需强制重置回首页
+let hasLoadedView = false;
+let loadedPluginId = null;
+let savedScrollTop = 0;
 
 // 列表与分页状态
 let currentPage = 1;
@@ -80,16 +87,17 @@ export function isOnlineExploreOpen() {
 export function closeOnlineExplore() {
   const overlay = getEl('onlineOverlay');
   if (!overlay || !overlay.classList.contains('open')) return;
-  loadSeq++;
-  resetCoverLoader();
+  const scrollEl = document.querySelector('#onlineOverlay .online-scroll');
+  if (scrollEl) savedScrollTop = scrollEl.scrollTop;
   clearTimeout(searchTimer);
   searchTimer = null;
   document.body.classList.remove('online-open');
   overlay.classList.remove('open');
   overlay.setAttribute('aria-hidden', 'true');
+  window.dispatchEvent(new Event('dreamisle:online-closed'));
 }
 
-export function openOnlineExplore() {
+export function openOnlineExplore({ forceReload = false } = {}) {
   const overlay = getEl('onlineOverlay');
   if (!overlay || state.isMiniMode) return;
   if (playlistDrawer) playlistDrawer.classList.remove('open');
@@ -103,6 +111,24 @@ export function openOnlineExplore() {
   document.body.classList.add('online-open');
   overlay.classList.add('open');
   overlay.setAttribute('aria-hidden', 'false');
+
+  const sources = ensureActivePlugin();
+  const contentEl = getEl('onlineContent');
+  const canReuseView =
+    !forceReload &&
+    hasLoadedView &&
+    loadedPluginId === activePluginId &&
+    sources.length > 0 &&
+    Boolean(contentEl && contentEl.childElementCount > 0);
+
+  if (canReuseView) {
+    renderSourcePills(sources);
+    renderModeTabs();
+    syncPlayingRowHighlight();
+    const scrollEl = document.querySelector('#onlineOverlay .online-scroll');
+    if (scrollEl) scrollEl.scrollTop = savedScrollTop;
+    return;
+  }
 
   syncSourcesAndLoad();
 }
@@ -284,7 +310,37 @@ function hydrateArtworkCover(imgEl, pluginId, artworkUrl, seq) {
   );
 }
 
-function createTrackListEl(tracks, seq) {
+function playOnlineSelection(tracks, clickedSong, { mode = 'single', queueMeta = null } = {}) {
+  if (!clickedSong) return;
+
+  if (mode === 'single') {
+    // 搜索单曲点击：插播到当前队列并立即播放，不冲毁正在听的歌单/专辑队列
+    playSingleTrackInQueue(clickedSong);
+    closeOnlineExplore();
+    return;
+  }
+
+  if (!Array.isArray(tracks) || tracks.length === 0) return;
+  window.dreamApi.plugins?.registerTracks(tracks);
+
+  if (mode === 'album' && queueMeta?.key) {
+    // 在线专辑使用与 3D 专辑墙一致的 plugin:<id>:album:<albumId> 队列标识，两侧状态完全同步
+    setQueue(tracks, { type: 'album', key: queueMeta.key });
+  } else {
+    setQueue(tracks, {
+      type: 'online-playlist',
+      pluginId: queueMeta?.pluginId || activePluginId || '',
+      id: queueMeta?.id || 'online',
+      title: queueMeta?.title || '',
+    });
+  }
+
+  const targetIdx = state.songs.findIndex((s) => s.path === clickedSong.path);
+  playSong(targetIdx >= 0 ? targetIdx : 0);
+  closeOnlineExplore();
+}
+
+function createTrackListEl(tracks, seq, { mode = 'single', queueMeta = null } = {}) {
   const list = document.createElement('ul');
   list.className = 'online-track-list';
   const currentPlayingPath = state.songs[state.currentIndex]?.path || null;
@@ -293,6 +349,8 @@ function createTrackListEl(tracks, seq) {
     const li = document.createElement('li');
     li.className = `online-track-row${currentPlayingPath === song.path ? ' active' : ''}`;
     li.dataset.trackIndex = String(idx);
+    li.dataset.path = song.path;
+    li.draggable = true;
     const dur =
       Number.isFinite(song.duration) && song.duration > 0 ? formatTime(song.duration) : '';
 
@@ -312,12 +370,19 @@ function createTrackListEl(tracks, seq) {
 
     hydrateTrackCover(li.querySelector('img'), song.path, seq);
 
-    li.addEventListener('click', () => {
-      window.dreamApi.plugins?.registerTracks(tracks);
-      setQueue(tracks, { type: 'custom' });
-      const targetIdx = state.songs.findIndex((s) => s.path === song.path);
-      playSong(targetIdx >= 0 ? targetIdx : 0);
-      syncPlayingRowHighlight();
+    li.addEventListener('dragstart', (e) => {
+      window.dreamApi.plugins?.registerTracks([song]);
+      state.dragSong = song;
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('text/plain', song.path);
+    });
+    li.addEventListener('dragend', () => {
+      if (state.dragSong === song) state.dragSong = null;
+    });
+
+    li.addEventListener('click', (e) => {
+      if (e.detail === 0) return;
+      playOnlineSelection(tracks, song, { mode, queueMeta });
     });
 
     li.addEventListener('contextmenu', (e) => {
@@ -376,12 +441,29 @@ function syncPlayingRowHighlight() {
   const rows = contentEl.querySelectorAll('.online-track-row');
   if (rows.length === 0) return;
 
-  const list = detailView ? detailView.tracks : currentItems;
   rows.forEach((row) => {
-    const idx = Number(row.dataset.trackIndex);
-    const song = list?.[idx];
-    row.classList.toggle('active', Boolean(song && currentPath && song.path === currentPath));
+    row.classList.toggle('active', Boolean(currentPath && row.dataset.path === currentPath));
   });
+}
+
+function detailQueueOpts() {
+  if (!detailView) return { mode: 'single', queueMeta: null };
+  if (detailView.kind === 'album') {
+    return {
+      mode: 'album',
+      queueMeta: { key: `plugin:${activePluginId}:album:${detailView.id}` },
+    };
+  }
+  return {
+    mode: 'playlist',
+    queueMeta: {
+      pluginId: activePluginId,
+      id: detailView.id,
+      title: detailView.title,
+      page: detailView.page,
+      hasMore: detailView.hasMore,
+    },
+  };
 }
 
 async function openMediaDetail(kind, item) {
@@ -403,7 +485,12 @@ async function openMediaDetail(kind, item) {
   const res =
     kind === 'album'
       ? await window.dreamApi.plugins.getAlbumTracks(activePluginId, item.id)
-      : await window.dreamApi.plugins.getPlaylistTracks(activePluginId, item.id, 1, 50);
+      : await window.dreamApi.plugins.getPlaylistTracks(
+          activePluginId,
+          item.id,
+          1,
+          PLAYLIST_PAGE_SIZE
+        );
 
   if (seq !== loadSeq) return;
   if (!res?.ok) {
@@ -428,7 +515,12 @@ async function openMediaDetail(kind, item) {
     return;
   }
 
-  contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq));
+  contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq, detailQueueOpts()));
+  hasLoadedView = true;
+  loadedPluginId = activePluginId;
+  savedScrollTop = 0;
+  const scrollEl = document.querySelector('#onlineOverlay .online-scroll');
+  if (scrollEl) scrollEl.scrollTop = 0;
   if (loadMoreBtn) loadMoreBtn.hidden = !detailView.hasMore;
 }
 
@@ -484,13 +576,25 @@ async function loadActiveView({ append = false } = {}) {
         secWrap.appendChild(heading);
 
         if (sec.kind === 'tracks') {
-          secWrap.appendChild(createTrackListEl(sec.items, seq));
+          secWrap.appendChild(
+            createTrackListEl(sec.items, seq, {
+              mode: 'playlist',
+              queueMeta: {
+                pluginId,
+                id: `section:${sec.id || sec.title}`,
+                title: sec.title || '',
+                hasMore: false,
+              },
+            })
+          );
         } else {
           secWrap.appendChild(createMediaCardGridEl(sec.kind, sec.items, pluginId, seq));
         }
         frag.appendChild(secWrap);
       }
       contentEl.replaceChildren(frag);
+      hasLoadedView = true;
+      loadedPluginId = pluginId;
       if (loadMoreBtn) loadMoreBtn.hidden = true;
       return;
     }
@@ -510,6 +614,8 @@ async function loadActiveView({ append = false } = {}) {
         return;
       }
       contentEl.replaceChildren(createMediaCardGridEl('playlists', playlists, pluginId, seq));
+      hasLoadedView = true;
+      loadedPluginId = pluginId;
       if (loadMoreBtn) loadMoreBtn.hidden = true;
       return;
     }
@@ -540,10 +646,12 @@ async function loadActiveView({ append = false } = {}) {
     }
 
     if (type === 'tracks') {
-      contentEl.replaceChildren(createTrackListEl(currentItems, seq));
+      contentEl.replaceChildren(createTrackListEl(currentItems, seq, { mode: 'single' }));
     } else {
       contentEl.replaceChildren(createMediaCardGridEl(type, currentItems, pluginId, seq));
     }
+    hasLoadedView = true;
+    loadedPluginId = pluginId;
 
     if (loadMoreBtn) {
       loadMoreBtn.hidden = !currentHasMore;
@@ -567,7 +675,7 @@ async function loadMoreDetailPlaylist() {
       activePluginId,
       detailView.id,
       nextPage,
-      50
+      PLAYLIST_PAGE_SIZE
     );
     if (seq !== loadSeq) return;
     if (!res?.ok) return;
@@ -576,10 +684,12 @@ async function loadMoreDetailPlaylist() {
     detailView.page = nextPage;
     detailView.tracks = [...detailView.tracks, ...added];
     detailView.hasMore = res.data?.tracks?.hasMore === true;
+    // 若该在线歌单正在播放，同步把新加载的一页追加进播放队列
+    appendToOnlinePlaylistQueue(activePluginId, detailView.id, added);
 
     const contentEl = getEl('onlineContent');
     if (contentEl) {
-      contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq));
+      contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq, detailQueueOpts()));
     }
     if (loadMoreBtn) loadMoreBtn.hidden = !detailView.hasMore;
   } finally {
@@ -598,6 +708,22 @@ export function bindOnlineExploreEvents() {
 
   const btnClose = getEl('btnOnlineClose');
   if (btnClose) btnClose.addEventListener('click', closeOnlineExplore);
+
+  const btnRefresh = getEl('btnOnlineRefresh');
+  if (btnRefresh) {
+    btnRefresh.addEventListener('click', () => {
+      if (detailView) {
+        openMediaDetail(detailView.kind, {
+          id: detailView.id,
+          title: detailView.title,
+          artist: detailView.subtitle,
+          creator: detailView.subtitle,
+        });
+      } else {
+        loadActiveView({ append: false });
+      }
+    });
+  }
 
   const sourceTabs = getEl('onlineSourceTabs');
   if (sourceTabs) {
@@ -669,10 +795,7 @@ export function bindOnlineExploreEvents() {
   if (btnPlayAll) {
     btnPlayAll.addEventListener('click', () => {
       if (!detailView?.tracks?.length) return;
-      window.dreamApi.plugins?.registerTracks(detailView.tracks);
-      setQueue(detailView.tracks, { type: 'custom' });
-      playSong(0);
-      syncPlayingRowHighlight();
+      playOnlineSelection(detailView.tracks, detailView.tracks[0], detailQueueOpts());
     });
   }
 
@@ -689,13 +812,18 @@ export function bindOnlineExploreEvents() {
     if (isOnlineExploreOpen()) syncPlayingRowHighlight();
   });
   window.addEventListener('dreamisle:plugins-changed', () => {
-    if (!isOnlineExploreOpen()) return;
     const sources = getEnabledSourcePlugins();
     if (sources.length === 0) {
-      closeOnlineExplore();
-    } else if (!sources.some((s) => s.id === activePluginId)) {
-      syncSourcesAndLoad();
-    } else {
+      hasLoadedView = false;
+      loadedPluginId = null;
+      if (isOnlineExploreOpen()) closeOnlineExplore();
+      return;
+    }
+    if (!sources.some((s) => s.id === activePluginId)) {
+      hasLoadedView = false;
+      loadedPluginId = null;
+      if (isOnlineExploreOpen()) syncSourcesAndLoad();
+    } else if (isOnlineExploreOpen()) {
       renderSourcePills(sources);
     }
   });

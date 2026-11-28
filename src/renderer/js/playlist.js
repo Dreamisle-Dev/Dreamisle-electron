@@ -127,6 +127,17 @@ let renderedCurrentIndex = -1;
 let virtualListDirty = false;
 let pendingLocateCurrent = false;
 
+function pluginSourceLabel(song) {
+  if (!song || (song.source !== 'plugin' && !song.path?.startsWith('dream-track://'))) return '';
+  const pluginId = song.pluginId;
+  if (pluginId && Array.isArray(state.plugins)) {
+    const found = state.plugins.find((p) => p.id === pluginId);
+    const name = found?.manifest?.name;
+    if (name) return name;
+  }
+  return t('online.unknownSource');
+}
+
 export function updateVirtualList() {
   // 右侧抽屉未展开时跳过 DOM 构建，待抽屉打开时按当前状态一次补齐，消除启动首屏无效回流
   if (playlistDrawer && !playlistDrawer.classList.contains('open')) {
@@ -181,12 +192,16 @@ export function updateVirtualList() {
     // 播放队列允许同一首歌出现多次，拖拽/右键移除必须按队列下标定位
     li.dataset.index = String(songInfo.originalIndex);
 
-    // i 是过滤后列表里的位置，直接当序号用，不需要新数据
+    // i 是过滤后列表里的位置，直接当序号用，不需要新数据；在线曲目在歌手旁附轻量来源徽标
+    const sourceBadge = pluginSourceLabel(songInfo);
+    const badgeHtml = sourceBadge
+      ? `<span class="item-source-badge" title="${escapeHtml(sourceBadge)}">${escapeHtml(sourceBadge)}</span>`
+      : '';
     li.innerHTML =
       `<span class="item-index">${i + 1}</span>` +
       `<div class="item-meta">` +
       `<div class="item-title">${escapeHtml(songInfo.title)}</div>` +
-      `<div class="item-artist">${escapeHtml(songInfo.artist)}</div>` +
+      `<div class="item-artist">${badgeHtml}<span class="item-artist-text">${escapeHtml(songInfo.artist)}</span></div>` +
       `</div>`;
     li.onclick = (e) => {
       if (e.detail === 0) return; // 拖放后合成的 click(detail 0),不是真实点击
@@ -384,9 +399,9 @@ function applyQueueSongs(songs, { persist = true } = {}) {
     resetShuffle();
     syncShuffleCurrent(state.currentIndex);
     initVirtualList(searchInput.value.trim());
-  } else if (state.activeQueue.type === 'album') {
-    // 专辑播放默认保持专辑原曲序（用户仍可手动点击右侧排序按钮重排）
-    state.sortMode = 'album';
+  } else if (state.activeQueue.type === 'album' || state.activeQueue.type === 'online-playlist') {
+    // 专辑与在线歌单默认保留原曲序，同时保留排序栏，允许用户随时按歌名/歌手/随机重排
+    state.sortMode = state.activeQueue.type === 'album' ? 'album' : 'playlist-order';
     updateSortButtons(null);
     resetShuffle();
     syncShuffleCurrent(state.currentIndex);
@@ -489,12 +504,25 @@ export function restoreSavedQueue({ songs, activeQueue, sortMode }) {
   }
 
   if (activeQueue && activeQueue.type === 'album') {
-    const albumSongs = albumSongsOf(state.librarySongs, activeQueue.key);
+    const isPluginAlbum =
+      typeof activeQueue.key === 'string' && activeQueue.key.startsWith('plugin:');
+    const albumSongs = isPluginAlbum ? songs : albumSongsOf(state.librarySongs, activeQueue.key);
     if (albumSongs.length > 0) {
       if (mode === 'album') {
         setQueue(albumSongs, { type: 'album', key: activeQueue.key }, { persist: false });
       } else {
         restoreTypedQueue(albumSongs, { type: 'album', key: activeQueue.key }, songs, mode);
+      }
+      return;
+    }
+  }
+
+  if (activeQueue && activeQueue.type === 'online-playlist') {
+    if (songs.length > 0) {
+      if (mode === 'playlist-order') {
+        setQueue(songs, activeQueue, { persist: false });
+      } else {
+        restoreTypedQueue(songs, activeQueue, songs, mode);
       }
       return;
     }
@@ -514,10 +542,85 @@ export function setQueue(songs, activeQueue, { persist = true } = {}) {
   applyQueueSongs(songs, { persist });
 }
 
+// 在线歌单分页补齐：仅当当前队列仍是该在线歌单时无缝追加剩余曲目，不中断当前播放
+export function appendToOnlinePlaylistQueue(pluginId, playlistId, extraSongs) {
+  if (!Array.isArray(extraSongs) || extraSongs.length === 0) return 0;
+  if (
+    state.activeQueue.type !== 'online-playlist' ||
+    state.activeQueue.pluginId !== pluginId ||
+    state.activeQueue.id !== playlistId
+  ) {
+    return 0;
+  }
+
+  const seen = new Set(state.originalSongs.map((s) => s.path));
+  const fresh = extraSongs.filter((s) => s && typeof s.path === 'string' && !seen.has(s.path));
+  if (fresh.length === 0) return 0;
+
+  window.dreamApi.plugins?.registerTracks(fresh);
+  state.originalSongs.push(...fresh);
+
+  const currentPlaying = state.songs[state.currentIndex] || null;
+  if (state.sortMode === 'title') {
+    state.songs = [...state.originalSongs].sort((a, b) => compareByInitial(a.title, b.title));
+  } else if (state.sortMode === 'artist') {
+    state.songs = [...state.originalSongs].sort((a, b) => compareByInitial(a.artist, b.artist));
+  } else {
+    state.songs.push(...fresh);
+  }
+
+  if (currentPlaying) {
+    const nextIdx = state.songs.findIndex((s) => s.path === currentPlaying.path);
+    if (nextIdx >= 0) state.currentIndex = nextIdx;
+  }
+  resetShuffle();
+  syncShuffleCurrent(state.currentIndex);
+  initVirtualList(searchInput.value.trim());
+  saveQueueSnapshot(state.songs, state.activeQueue, state.sortMode);
+  return fresh.length;
+}
+
+// 单曲即时插播（用于在线搜索单曲与统计历史回播）：
+// 若已在当前队列则直接跳转播放；否则插入到当前歌曲之后并立即播放，不冲毁现有队列。
+export function playSingleTrackInQueue(song) {
+  if (!song || typeof song.path !== 'string') return;
+  if (song.source === 'plugin' || song.path.startsWith('dream-track://')) {
+    window.dreamApi.plugins?.registerTracks([song]);
+  }
+
+  const existingIdx = state.songs.findIndex((s) => s.path === song.path);
+  if (existingIdx >= 0) {
+    playSong(existingIdx);
+    return;
+  }
+
+  if (state.songs.length === 0) {
+    setQueue([{ ...song }], { type: 'custom' });
+    playSong(0);
+    return;
+  }
+
+  const insertAt = Math.max(0, state.currentIndex + 1);
+  state.songs.splice(insertAt, 0, { ...song });
+  syncShuffleOnInsert(insertAt, { playNext: true });
+  beginQueueEdit();
+  renderQueueAfterEdit();
+  playSong(insertAt);
+}
+
 // 用主进程返回的新播放列表替换本地列表:曲库上下文,同时更新曲库缓存
 export function applyPlaylistFromMain(playlist) {
   state.librarySongs = [...playlist];
   window.dispatchEvent(new Event('dreamisle:library-changed'));
+  // 正在播在线歌单或插件专辑时，本地文件夹增删不打断在线播放队列
+  if (state.activeQueue.type === 'online-playlist') return;
+  if (
+    state.activeQueue.type === 'album' &&
+    typeof state.activeQueue.key === 'string' &&
+    state.activeQueue.key.startsWith('plugin:')
+  ) {
+    return;
+  }
   // 文件夹视图中增删文件夹/重新扫描后，继续停留在这个文件夹（含子文件夹）
   if (state.activeQueue.type === 'folder') {
     setQueue(folderSubtreeSongsOf(playlist, state.activeQueue.path), state.activeQueue);
@@ -650,6 +753,23 @@ export function addSongToQueueEnd(song) {
   return 'added';
 }
 
+// 批量追加曲目到队列末尾（供插件 queue.append 使用，仅触发一次重绘与落盘）
+export function appendSongsToQueue(songs) {
+  if (!Array.isArray(songs) || songs.length === 0) return 0;
+  let added = 0;
+  for (const song of songs) {
+    if (!song || typeof song.path !== 'string') continue;
+    state.songs.push({ ...song });
+    syncShuffleOnInsert(state.songs.length - 1, { playNext: false });
+    added++;
+  }
+  if (added > 0) {
+    beginQueueEdit();
+    renderQueueAfterEdit();
+  }
+  return added;
+}
+
 // 「从播放队列移除」：正在播放的歌曲不允许移除
 export function removeSongFromQueue(song, queueIndex = -1) {
   if (!song || typeof song.path !== 'string') return 'invalid';
@@ -731,8 +851,12 @@ export function bindPlaylistEvents() {
   // 定位当前播放歌曲
   if (btnLocateCurrent) btnLocateCurrent.onclick = () => locateCurrentSong();
 
-  // 切歌/空库复位时同步定位按钮显隐
+  // 切歌/空库复位时同步定位按钮显隐；插件列表就绪后刷新队列来源徽标
   window.addEventListener('dreamisle:song-changed', syncQueueControls);
+  window.addEventListener('dreamisle:plugins-changed', () => {
+    state.vsStartIndex = -1;
+    updateVirtualList();
+  });
 
   // 清空播放队列：停止播放并复位；空队列快照会写入配置
   btnClearQueue.onclick = () => setQueue([], { type: 'custom' });

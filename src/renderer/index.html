@@ -491,6 +491,29 @@
 
             <button
               type="button"
+              class="help-close albums-close-btn online-refresh-btn"
+              id="btnOnlineRefresh"
+              data-i18n-title="online.refresh"
+              title="刷新"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
+            </button>
+
+            <button
+              type="button"
               class="help-close albums-close-btn"
               id="btnOnlineClose"
               data-i18n-title="common.close"
@@ -1006,6 +1029,36 @@
         添加到歌单
       </button>
       <ul class="context-menu-sub" id="ctxPlaylistOptions" style="display: none"></ul>
+      <div class="context-menu-plugin-section" id="ctxPluginSection" hidden></div>
+    </div>
+
+    <!-- 插件声明式详情弹层（仅在插件调用 ctx.ui.showDetail 时打开） -->
+    <div class="help-overlay plugin-detail-overlay" id="pluginDetailOverlay" aria-hidden="true">
+      <div class="help-card plugin-detail-card">
+        <div class="help-header plugin-detail-header">
+          <div class="plugin-detail-head-meta">
+            <div class="plugin-detail-title-row">
+              <span class="plugin-detail-title" id="pluginDetailTitle"></span>
+              <span class="plugin-detail-source" id="pluginDetailSource" hidden></span>
+            </div>
+            <p class="plugin-detail-subtitle" id="pluginDetailSubtitle" hidden></p>
+          </div>
+          <button
+            type="button"
+            class="help-close"
+            id="btnPluginDetailClose"
+            title="关闭"
+            data-i18n-title="common.close"
+          >
+            <svg width="12" height="12" viewBox="0 0 10 10">
+              <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" stroke-width="1.2" />
+              <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+          </button>
+        </div>
+        <div class="plugin-detail-body" id="pluginDetailBody"></div>
+        <div class="plugin-detail-actions" id="pluginDetailActions" hidden></div>
+      </div>
     </div>
 
     <!-- 帮助浮层 -->

@@ -21,6 +21,13 @@ function toQueueEntry(song) {
     if (typeof song.trackId === 'string') entry.trackId = song.trackId;
     if (typeof song.album === 'string') entry.album = song.album;
     if (Number.isFinite(song.duration)) entry.duration = song.duration;
+    if (Number.isInteger(song.trackNo) && song.trackNo > 0) entry.trackNo = song.trackNo;
+    if (Number.isFinite(song.bitrate) && song.bitrate > 0) entry.bitrate = song.bitrate;
+    if (Number.isFinite(song.sampleRate) && song.sampleRate > 0) entry.sampleRate = song.sampleRate;
+    if (Number.isFinite(song.bitsPerSample) && song.bitsPerSample > 0) {
+      entry.bitsPerSample = song.bitsPerSample;
+    }
+    if (typeof song.codec === 'string' && song.codec) entry.codec = song.codec;
     if (typeof song.artworkUrl === 'string') entry.artworkUrl = song.artworkUrl;
     if (song.pluginMeta && typeof song.pluginMeta === 'object' && !Array.isArray(song.pluginMeta)) {
       entry.pluginMeta = song.pluginMeta;

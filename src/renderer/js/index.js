@@ -64,6 +64,7 @@ import { applyPerformanceMode } from './performance.js';
 import { initAutoHide, setAutoHideEnabled } from './autohide.js';
 import { initVisualizer, relayoutVisualizer } from './visualizer.js';
 import { initEqualizer, bindEqEvents } from './equalizer.js';
+import { closePluginDetail, initPluginBridge, isPluginDetailOpen } from './plugin-bridge.js';
 import { syncLibrary } from './library-sync.js';
 import { resolveRestoredIndex } from './playback-restore.js';
 import { resolveQueueSnapshot } from './play-queue.js';
@@ -126,6 +127,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   bindPlaylistEvents();
   bindPlaylistsEvents();
   bindEqEvents();
+  initPluginBridge();
 
   if (btnAlbums) {
     btnAlbums.addEventListener('click', (e) => {
@@ -250,6 +252,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (contextMenu.classList.contains('open')) {
         e.preventDefault();
         closeContextMenu();
+      } else if (isPluginDetailOpen()) {
+        e.preventDefault();
+        closePluginDetail();
       } else if (settingsOverlay.classList.contains('open')) {
         e.preventDefault();
         closeSettings();
@@ -517,8 +522,11 @@ window.addEventListener('DOMContentLoaded', async () => {
       initSongInfo(0);
     }
   } else {
-    // 首次启动（未配置任何音乐文件夹）：弹一次添加文件夹对话框
-    if (!settings.musicFolders || settings.musicFolders.length === 0) {
+    // 首次启动（未配置任何音乐文件夹且未启用任何在线插件）：弹一次添加文件夹对话框
+    if (
+      (!settings.musicFolders || settings.musicFolders.length === 0) &&
+      !bootstrap.hasEnabledPlugins
+    ) {
       const res = await window.dreamApi.addFolder();
       if (res && res.playlist && res.playlist.length > 0) {
         applyPlaylistFromMain(res.playlist);

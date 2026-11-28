@@ -4,12 +4,15 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isValidPluginId } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
+import { PluginError, isValidPluginId } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
 
 const MAX_STORAGE_KEYS = 500;
 const MAX_STORAGE_BYTES = 2 * 1024 * 1024;
 const MAX_SECRET_KEYS = 64;
 const MAX_SECRET_LEN = 32 * 1024;
+const MAX_PLUGIN_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_PLUGIN_FILES_TOTAL_BYTES = 50 * 1024 * 1024;
+const MAX_PLUGIN_FILES_COUNT = 200;
 
 function getPluginDataRoot() {
   return path.join(app.getPath('userData'), 'plugin-data');
@@ -41,11 +44,95 @@ export function createPluginStorage(pluginId) {
   const dir = getPluginDataDir(pluginId);
   const storageFile = path.join(dir, 'storage.json');
   const secretsFile = path.join(dir, 'secrets.enc.json');
+  const filesRoot = path.join(dir, 'files');
 
   let kvCache = null;
   let kvWriteChain = Promise.resolve();
   let secretsCache = null;
   let secretsWriteChain = Promise.resolve();
+
+  function assertSafeRelPath(rawRel, { allowEmpty = false } = {}) {
+    if (typeof rawRel !== 'string') {
+      throw new PluginError('PERMISSION_DENIED', 'Invalid file path');
+    }
+    const normalized = rawRel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!normalized) {
+      if (allowEmpty) return '';
+      throw new PluginError('PERMISSION_DENIED', 'File path cannot be empty');
+    }
+    if (normalized.includes('\0') || /^[a-zA-Z]:/.test(normalized) || normalized.length > 512) {
+      throw new PluginError('PERMISSION_DENIED', 'Unsafe plugin file path');
+    }
+    const segments = normalized.split('/');
+    for (const seg of segments) {
+      if (!seg || seg === '.' || seg === '..') {
+        throw new PluginError('PERMISSION_DENIED', 'Path traversal is not allowed');
+      }
+    }
+    return segments.join('/');
+  }
+
+  async function resolveJailedPath(rawRel, { allowEmpty = false, ensureRoot = false } = {}) {
+    const safeRel = assertSafeRelPath(rawRel, { allowEmpty });
+    if (ensureRoot) await fs.mkdir(filesRoot, { recursive: true });
+    let realRoot;
+    try {
+      realRoot = await fs.realpath(filesRoot);
+    } catch {
+      realRoot = path.resolve(filesRoot);
+    }
+    const target = safeRel ? path.resolve(realRoot, safeRel) : realRoot;
+    const relFromRoot = path.relative(realRoot, target);
+    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+      throw new PluginError('PERMISSION_DENIED', 'Resolved path escapes plugin files directory');
+    }
+    // 校验已存在的最近祖先目录，防止符号链接越狱
+    let probe = target;
+    while (probe !== realRoot) {
+      try {
+        const realProbe = await fs.realpath(probe);
+        const check = path.relative(realRoot, realProbe);
+        if (check.startsWith('..') || path.isAbsolute(check)) {
+          throw new PluginError('PERMISSION_DENIED', 'Symlink escapes plugin files directory');
+        }
+        break;
+      } catch (err) {
+        if (err instanceof PluginError) throw err;
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+      }
+    }
+    return { realRoot, target, safeRel };
+  }
+
+  async function measureFilesUsage(rootDir) {
+    let totalBytes = 0;
+    let totalCount = 0;
+    async function walk(cur) {
+      let entries;
+      try {
+        entries = await fs.readdir(cur, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(cur, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile()) {
+          totalCount++;
+          try {
+            const st = await fs.stat(full);
+            totalBytes += st.size;
+          } catch {}
+        }
+      }
+    }
+    await walk(rootDir);
+    return { totalBytes, totalCount };
+  }
 
   async function ensureKv() {
     if (!kvCache) kvCache = await readJsonSafe(storageFile, {});
@@ -149,6 +236,107 @@ export function createPluginStorage(pluginId) {
         delete map[key];
         await persistSecrets();
       }
+    },
+
+    async readFileText(relPath) {
+      const { target } = await resolveJailedPath(relPath);
+      try {
+        const st = await fs.stat(target);
+        if (!st.isFile()) return null;
+        if (st.size > MAX_PLUGIN_FILE_BYTES) {
+          throw new PluginError('INTERNAL_ERROR', 'File exceeds 10MB limit');
+        }
+        return await fs.readFile(target, 'utf8');
+      } catch (err) {
+        if (err instanceof PluginError) throw err;
+        if (err?.code === 'ENOENT') return null;
+        throw err;
+      }
+    },
+    async writeFileText(relPath, content) {
+      if (typeof content !== 'string') {
+        throw new PluginError('INVALID_CONFIG', 'File text content must be a string');
+      }
+      const buf = Buffer.from(content, 'utf8');
+      await this.writeFileBytes(relPath, buf);
+    },
+    async readFileBytes(relPath) {
+      const { target } = await resolveJailedPath(relPath);
+      try {
+        const st = await fs.stat(target);
+        if (!st.isFile()) return null;
+        if (st.size > MAX_PLUGIN_FILE_BYTES) {
+          throw new PluginError('INTERNAL_ERROR', 'File exceeds 10MB limit');
+        }
+        return await fs.readFile(target);
+      } catch (err) {
+        if (err instanceof PluginError) throw err;
+        if (err?.code === 'ENOENT') return null;
+        throw err;
+      }
+    },
+    async writeFileBytes(relPath, buffer) {
+      const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || '');
+      if (buf.byteLength > MAX_PLUGIN_FILE_BYTES) {
+        throw new PluginError('INTERNAL_ERROR', 'Plugin file exceeds 10MB limit');
+      }
+      const { realRoot, target } = await resolveJailedPath(relPath, { ensureRoot: true });
+      let existingSize = 0;
+      let exists = false;
+      try {
+        const st = await fs.stat(target);
+        if (st.isFile()) {
+          exists = true;
+          existingSize = st.size;
+        }
+      } catch {}
+      const usage = await measureFilesUsage(realRoot);
+      if (!exists && usage.totalCount >= MAX_PLUGIN_FILES_COUNT) {
+        throw new PluginError('INTERNAL_ERROR', 'Plugin file count limit exceeded (200)');
+      }
+      if (usage.totalBytes - existingSize + buf.byteLength > MAX_PLUGIN_FILES_TOTAL_BYTES) {
+        throw new PluginError('INTERNAL_ERROR', 'Plugin files quota exceeded (50MB)');
+      }
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      await fs.writeFile(tmp, buf);
+      await fs.rename(tmp, target);
+    },
+    async deleteFile(relPath) {
+      const { target } = await resolveJailedPath(relPath);
+      try {
+        await fs.unlink(target);
+        return true;
+      } catch (err) {
+        if (err?.code === 'ENOENT') return false;
+        throw err;
+      }
+    },
+    async listFiles(relDir = '') {
+      const { realRoot, target } = await resolveJailedPath(relDir || '', { allowEmpty: true });
+      let entries;
+      try {
+        entries = await fs.readdir(target, { withFileTypes: true });
+      } catch (err) {
+        if (err?.code === 'ENOENT') return [];
+        throw err;
+      }
+      const out = [];
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(target, entry.name);
+        try {
+          const st = await fs.stat(full);
+          out.push({
+            name: entry.name,
+            path: path.relative(realRoot, full).replace(/\\/g, '/'),
+            isDir: entry.isDirectory(),
+            size: entry.isFile() ? st.size : 0,
+            mtimeMs: Math.round(st.mtimeMs),
+          });
+        } catch {}
+      }
+      return out;
     },
   };
 }

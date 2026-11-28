@@ -165,6 +165,85 @@ function buildContext() {
       warn: (msg, meta) => sendLog('warn', msg, meta),
       error: (msg, meta) => sendLog('error', msg, meta),
     },
+    player: {
+      getState: () => invokeHost('player.getState', {}),
+      play: () => invokeHost('player.play', {}),
+      pause: () => invokeHost('player.pause', {}),
+      toggle: () => invokeHost('player.toggle', {}),
+      next: () => invokeHost('player.next', {}),
+      prev: () => invokeHost('player.prev', {}),
+      seek: (seconds) => invokeHost('player.seek', { seconds }),
+      setVolume: (volume) => invokeHost('player.setVolume', { volume }),
+      setPlayMode: (mode) => invokeHost('player.setPlayMode', { mode }),
+    },
+    queue: {
+      get: () => invokeHost('queue.get', {}),
+      playTracks: (tracks, opts = {}) =>
+        invokeHost('queue.playTracks', {
+          tracks: Array.isArray(tracks) ? tracks : [],
+          startIndex: opts?.startIndex,
+          queueId: opts?.queueId,
+          queueTitle: opts?.queueTitle,
+        }),
+      playTrack: (track) => invokeHost('queue.playTrack', { track }),
+      insertNext: (track) => invokeHost('queue.insertNext', { track }),
+      append: (tracks) =>
+        invokeHost('queue.append', { tracks: Array.isArray(tracks) ? tracks : [] }),
+      remove: (indexOrUri) => invokeHost('queue.remove', { target: indexOrUri }),
+      clear: () => invokeHost('queue.clear', {}),
+    },
+    library: {
+      getSongs: () => invokeHost('library.getSongs', {}),
+      getStats: () => invokeHost('library.getStats', {}),
+    },
+    playlists: {
+      list: () => invokeHost('playlists.list', {}),
+      create: (name) => invokeHost('playlists.create', { name }),
+      rename: (id, name) => invokeHost('playlists.rename', { id, name }),
+      delete: (id) => invokeHost('playlists.delete', { id }),
+      addSong: (playlistId, track) => invokeHost('playlists.addSong', { playlistId, track }),
+      removeSong: (playlistId, uri) => invokeHost('playlists.removeSong', { playlistId, uri }),
+    },
+    ui: {
+      toast: (message) => invokeHost('ui.toast', { message: String(message ?? '') }),
+      showDetail: (panel) => invokeHost('ui.showDetail', panel),
+      setContextMenuItems: (items) =>
+        invokeHost('ui.setContextMenuItems', { items: Array.isArray(items) ? items : [] }),
+      setDrawerSections: (sections) =>
+        invokeHost('ui.setDrawerSections', { sections: Array.isArray(sections) ? sections : [] }),
+      setCommands: (commands) =>
+        invokeHost('ui.setCommands', { commands: Array.isArray(commands) ? commands : [] }),
+      setEqPresets: (presets) =>
+        invokeHost('ui.setEqPresets', { presets: Array.isArray(presets) ? presets : [] }),
+    },
+    files: {
+      readText: (relPath) => invokeHost('files.readText', { relPath: String(relPath ?? '') }),
+      writeText: (relPath, content) =>
+        invokeHost('files.writeText', {
+          relPath: String(relPath ?? ''),
+          content: String(content ?? ''),
+        }),
+      async readBytes(relPath) {
+        const res = await invokeHost('files.readBytes', { relPath: String(relPath ?? '') });
+        if (typeof res !== 'string') return null;
+        return new Uint8Array(Buffer.from(res, 'base64'));
+      },
+      writeBytes(relPath, data) {
+        let base64 = '';
+        if (data instanceof Uint8Array || ArrayBuffer.isView(data)) {
+          base64 = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
+        } else if (data instanceof ArrayBuffer) {
+          base64 = Buffer.from(data).toString('base64');
+        } else if (typeof data === 'string') {
+          base64 = Buffer.from(data, 'utf8').toString('base64');
+        } else {
+          throw new PluginError('INVALID_CONFIG', 'writeBytes expects Uint8Array or ArrayBuffer');
+        }
+        return invokeHost('files.writeBytes', { relPath: String(relPath ?? ''), base64 });
+      },
+      delete: (relPath) => invokeHost('files.delete', { relPath: String(relPath ?? '') }),
+      list: (relDir = '') => invokeHost('files.list', { relDir: String(relDir ?? '') }),
+    },
   };
 }
 
@@ -269,6 +348,16 @@ async function dispatchRpc(method, params, signal) {
       const raw = await plugin.source.matchCover(params?.query, { signal });
       return validateCoverSource(raw);
     }
+    case 'source.resolveFallbackStream': {
+      if (!plugin.source?.resolveFallbackStream) return null;
+      const raw = await plugin.source.resolveFallbackStream(params?.track, {
+        failedPluginId: String(params?.failedPluginId || ''),
+        errorCode: String(params?.errorCode || 'INTERNAL_ERROR'),
+        quality: params?.quality || 'lossless',
+        signal,
+      });
+      return raw ? validateStreamSource(raw) : null;
+    }
     case 'lyrics.getLyrics': {
       if (!plugin.lyrics?.getLyrics) return null;
       const raw = await plugin.lyrics.getLyrics(params?.track, { signal });
@@ -278,6 +367,14 @@ async function dispatchRpc(method, params, signal) {
       if (!plugin.lyrics?.matchLyrics) return null;
       const raw = await plugin.lyrics.matchLyrics(params?.query, { signal });
       return validateLyricsPayload(raw);
+    }
+    case 'lyrics.transformLyrics': {
+      if (!plugin.lyrics?.transformLyrics) return null;
+      const raw = await plugin.lyrics.transformLyrics(params?.payload, {
+        track: params?.track,
+        signal,
+      });
+      return raw ? validateLyricsPayload(raw) : null;
     }
     case 'auth.describe': {
       if (!plugin.auth) return { supported: false };
@@ -346,6 +443,38 @@ async function dispatchRpc(method, params, signal) {
       if (typeof plugin.lifecycle?.onTrackComplete === 'function') {
         await plugin.lifecycle.onTrackComplete(params);
       }
+      return { ok: true };
+    }
+    case 'lifecycle.onTrackError': {
+      if (typeof plugin.lifecycle?.onTrackError === 'function') {
+        await plugin.lifecycle.onTrackError(params);
+      }
+      return { ok: true };
+    }
+    case 'ui.onContextMenuAction': {
+      const fn = ensureMethod(plugin.ui, 'onContextMenuAction', 'ui');
+      await fn({ actionId: String(params?.actionId || ''), track: params?.track });
+      return { ok: true };
+    }
+    case 'ui.onDrawerItemClick': {
+      const fn = ensureMethod(plugin.ui, 'onDrawerItemClick', 'ui');
+      await fn({
+        sectionId: String(params?.sectionId || ''),
+        itemId: String(params?.itemId || ''),
+      });
+      return { ok: true };
+    }
+    case 'ui.onCommand': {
+      const fn = ensureMethod(plugin.ui, 'onCommand', 'ui');
+      await fn({ commandId: String(params?.commandId || '') });
+      return { ok: true };
+    }
+    case 'ui.onDetailAction': {
+      const fn = ensureMethod(plugin.ui, 'onDetailAction', 'ui');
+      await fn({
+        actionId: String(params?.actionId || ''),
+        payload: typeof params?.payload === 'string' ? params.payload : undefined,
+      });
       return { ok: true };
     }
     case 'shutdown': {

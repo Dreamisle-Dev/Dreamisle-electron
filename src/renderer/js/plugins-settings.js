@@ -64,11 +64,18 @@ function buildPermissionsText(manifest) {
   const parts = [];
   if (Array.isArray(perms.network) && perms.network.length > 0) {
     parts.push(t('plugins.permNetwork', { hosts: perms.network.join(', ') }));
-  } else {
-    parts.push(t('plugins.permNone'));
   }
   if (perms.allowLocalNetwork) parts.push(t('plugins.permLocalNet'));
   if (perms.secrets) parts.push(t('plugins.permSecrets'));
+  if (perms.playerRead) parts.push(t('plugins.permPlayerRead'));
+  if (perms.playerControl) parts.push(t('plugins.permPlayerControl'));
+  if (perms.queueWrite) parts.push(t('plugins.permQueueWrite'));
+  if (perms.libraryRead) parts.push(t('plugins.permLibraryRead'));
+  if (perms.playlistsRead) parts.push(t('plugins.permPlaylistsRead'));
+  if (perms.playlistsWrite) parts.push(t('plugins.permPlaylistsWrite'));
+  if (perms.ui) parts.push(t('plugins.permUi'));
+  if (perms.files) parts.push(t('plugins.permFiles'));
+  if (parts.length === 0) parts.push(t('plugins.permNone'));
   return parts.join(' · ');
 }
 
@@ -137,6 +144,18 @@ function buildPluginCard(plugin) {
   const hasAuth = Boolean(
     plugin.authMeta?.supported && plugin.enabled && plugin.status === 'running'
   );
+  const pluginCommands =
+    plugin.enabled && plugin.status === 'running'
+      ? (state.pluginContributions?.commands || []).filter((c) => c.pluginId === plugin.id)
+      : [];
+  const commandsHtml = pluginCommands
+    .map(
+      (cmd) =>
+        `<button type="button" class="plugin-action-btn plugin-cmd-btn" data-role="run-command" data-command-id="${escapeHtml(cmd.id)}"${
+          cmd.description ? ` title="${escapeHtml(cmd.description)}"` : ''
+        }>${escapeHtml(cmd.label)}</button>`
+    )
+    .join('');
 
   card.innerHTML = `
     <div class="plugin-card-head">
@@ -165,6 +184,7 @@ function buildPluginCard(plugin) {
     ${plugin.lastError ? `<p class="plugin-card-error">${escapeHtml(plugin.lastError)}</p>` : ''}
     <div class="plugin-card-perms">${escapeHtml(buildPermissionsText(manifest))}</div>
     <div class="plugin-card-actions">
+      ${commandsHtml}
       ${
         hasConfig && !plugin.invalid
           ? `<button type="button" class="plugin-action-btn${activeSub === 'config' ? ' active' : ''}" data-role="panel-config">${escapeHtml(t('plugins.config'))}</button>`
@@ -806,6 +826,21 @@ export function bindPluginSettingsEvents() {
         return;
       }
 
+      if (role === 'run-command') {
+        const commandId = btn.dataset.commandId;
+        if (!commandId) return;
+        btn.disabled = true;
+        try {
+          const res = await window.dreamApi.plugins.invokeCommand(pluginId, commandId);
+          if (res && !res.ok) {
+            showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res.error) }));
+          }
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+
       if (role === 'panel-config' || role === 'panel-auth' || role === 'panel-logs') {
         const nextMode = role.replace('panel-', '');
         const prevMode = expandedPanelByPlugin.get(pluginId) || null;
@@ -841,6 +876,13 @@ export function bindPluginSettingsEvents() {
     }
     lastPluginStatusById = nextMap;
     if (meaningfulChange) {
+      renderPluginList(state.plugins);
+    }
+  });
+
+  window.addEventListener('dreamisle:plugin-contributions-changed', () => {
+    const overlay = getEl('settingsOverlay');
+    if (overlay && overlay.classList.contains('open') && expandedPanelByPlugin.size === 0) {
       renderPluginList(state.plugins);
     }
   });

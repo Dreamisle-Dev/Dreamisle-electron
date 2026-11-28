@@ -28,6 +28,7 @@ import { buildRanking, totalPlays, dailyAverage } from '../../shared/stats.js';
 import { classifyTier, formatBitrate, formatSampleRate } from '../../shared/stats-format.js';
 import { resolveSongMeta } from '../../shared/song-metadata.js';
 import { escapeHtml } from './helpers.js';
+import { playSingleTrackInQueue } from './playlist.js';
 import { playSong } from './playback.js';
 import { closeAlbums } from './lazy-overlays.js';
 
@@ -35,7 +36,7 @@ const TIER_LABELS = { hires: 'Hi-Res', sq: 'SQ', hq: 'HQ', other: 'Other' };
 const CHART_LIMIT = 20;
 
 // 最近一次从主进程拉取的统计(计数卡与排行渲染共用)
-let statsData = { plays: {}, firstPlayDate: null };
+let statsData = { plays: {}, meta: {}, firstPlayDate: null };
 let closeCleanupTimer = null;
 
 export function isStatsOpen() {
@@ -95,12 +96,20 @@ export function bindStatsEvents() {
     if (e.target === statsOverlay) closeStats();
   });
 
-  // 排行行点击:切到对应歌曲播放(与播放列表点击行为一致)
+  // 排行行点击:在当前队列内直接切歌；不在当前队列时（本地其他歌单或在线历史曲目）插播并播放
   statsChartList.addEventListener('click', (e) => {
     const item = e.target.closest('.stats-chart-item');
     if (!item || !item.dataset.path) return;
-    const index = state.songs.findIndex((s) => s.path === item.dataset.path);
-    if (index >= 0) playSong(index);
+    const targetPath = item.dataset.path;
+    const index = state.songs.findIndex((s) => s.path === targetPath);
+    if (index >= 0) {
+      playSong(index);
+      return;
+    }
+    const candidate = findSongForStatsReplay(targetPath);
+    if (candidate) {
+      playSingleTrackInQueue(candidate);
+    }
   });
 
   // 歌曲播完计次后刷新面板数据
@@ -112,6 +121,9 @@ export function bindStatsEvents() {
   audio.addEventListener('play', syncVinylSpin);
   audio.addEventListener('pause', syncVinylSpin);
   window.addEventListener('dreamisle:song-changed', onSongChanged);
+  window.addEventListener('dreamisle:song-meta-updated', () => {
+    if (isStatsOpen()) refreshLiveCard();
+  });
   window.addEventListener('dreamisle:cover-ready', (e) => onCoverReady(e.detail));
   window.addEventListener('dreamisle:albums-opened', closeStats);
 }
@@ -180,7 +192,35 @@ function refreshLiveCard() {
   applyVinylCover(state.currentCoverBlobUrl);
 }
 
-// 曲库 + 当前队列 + 歌单元数据索引:排行行需要标题/艺术家(包含在线插件曲目，避免仅显示 trackId)
+function findSongForStatsReplay(targetPath) {
+  const fromLib = state.librarySongs.find((s) => s && s.path === targetPath);
+  if (fromLib) return fromLib;
+  for (const pl of state.playlists || []) {
+    const found = (pl.songs || []).find((s) => s && s.path === targetPath);
+    if (found) return found;
+  }
+  const snap =
+    statsData?.meta && Object.hasOwn(statsData.meta, targetPath)
+      ? statsData.meta[targetPath]
+      : null;
+  if (snap && targetPath.startsWith('dream-track://') && snap.url) {
+    return {
+      path: targetPath,
+      url: snap.url,
+      title: snap.title || targetPath,
+      artist: snap.artist || '',
+      album: snap.album || null,
+      duration: Number.isFinite(snap.duration) ? snap.duration : null,
+      source: 'plugin',
+      pluginId: snap.pluginId || undefined,
+      trackId: snap.trackId || undefined,
+      artworkUrl: snap.artworkUrl || null,
+    };
+  }
+  return null;
+}
+
+// 曲库 + 当前队列 + 歌单 + 历史快照元数据索引:排行行始终显示真实歌名/歌手
 function buildMetaMap() {
   const map = new Map();
   for (const s of state.librarySongs) map.set(s.path, { title: s.title, artist: s.artist });
@@ -191,6 +231,11 @@ function buildMetaMap() {
   }
   for (const s of state.songs || []) {
     if (s?.path && !map.has(s.path)) map.set(s.path, { title: s.title, artist: s.artist });
+  }
+  for (const [path, snap] of Object.entries(statsData?.meta || {})) {
+    if (path && snap?.title && !map.has(path)) {
+      map.set(path, { title: snap.title, artist: snap.artist || '' });
+    }
   }
   return map;
 }

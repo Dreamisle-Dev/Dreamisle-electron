@@ -92,11 +92,13 @@ contextBridge.exposeInMainWorld('dreamApi', {
     removeSong: (id, path) => ipcRenderer.invoke('playlists:removeSong', id, path),
     reorder: (id, from, to) => ipcRenderer.invoke('playlists:reorder', id, from, to),
     prune: (validPaths) => ipcRenderer.invoke('playlists:prune', validPaths),
+    onChanged: (callback) => ipcRenderer.on('playlists:changed', (_event, list) => callback(list)),
   },
   getPlatform: () => process.platform,
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
   getStats: () => ipcRenderer.invoke('stats:get'),
-  recordPlay: (path, kind) => ipcRenderer.invoke('stats:recordPlay', path, kind),
+  recordPlay: (path, kind, songMeta = null) =>
+    ipcRenderer.invoke('stats:recordPlay', path, kind, songMeta),
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
     refresh: () => ipcRenderer.invoke('plugins:refresh'),
@@ -133,8 +135,29 @@ contextBridge.exposeInMainWorld('dreamApi', {
     emitTrackChange: (track) => ipcRenderer.send('plugins:lifecycleTrackChange', track),
     emitPlaybackState: (payload) => ipcRenderer.send('plugins:lifecyclePlaybackState', payload),
     emitTrackComplete: (payload) => ipcRenderer.send('plugins:lifecycleTrackComplete', payload),
+    emitTrackError: (payload) => ipcRenderer.send('plugins:lifecycleTrackError', payload),
+    getContributions: () => ipcRenderer.invoke('plugins:getContributions'),
+    invokeContextMenuAction: (pluginId, actionId, track) =>
+      ipcRenderer.invoke('plugins:uiContextMenuAction', pluginId, actionId, track),
+    invokeDrawerItemClick: (pluginId, sectionId, itemId) =>
+      ipcRenderer.invoke('plugins:uiDrawerItemClick', pluginId, sectionId, itemId),
+    invokeCommand: (pluginId, commandId) =>
+      ipcRenderer.invoke('plugins:uiCommand', pluginId, commandId),
+    invokeDetailAction: (pluginId, actionId, payload) =>
+      ipcRenderer.invoke('plugins:uiDetailAction', pluginId, actionId, payload),
+    onHostExec: (callback) =>
+      ipcRenderer.on('plugins:host-exec', (_event, payload) => callback(payload)),
+    replyHostExec: (payload) => ipcRenderer.send('plugins:host-exec-res', payload),
+    onContributionsChanged: (callback) =>
+      ipcRenderer.on('plugins:contributions-changed', (_event, data) => callback(data)),
+    onUiToast: (callback) =>
+      ipcRenderer.on('plugins:ui-toast', (_event, payload) => callback(payload)),
+    onUiDetail: (callback) =>
+      ipcRenderer.on('plugins:ui-detail', (_event, payload) => callback(payload)),
     onChanged: (callback) => ipcRenderer.on('plugins:changed', (_event, list) => callback(list)),
     onStreamError: (callback) =>
       ipcRenderer.on('plugins:stream-error', (_event, payload) => callback(payload)),
+    onStreamMeta: (callback) =>
+      ipcRenderer.on('plugins:stream-meta', (_event, payload) => callback(payload)),
   },
 });

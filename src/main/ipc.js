@@ -24,6 +24,7 @@ import {
   getMenubarLyricsSetting,
   getPlayQueue,
   setPlayQueue,
+  getPluginEnabledIds,
   applyLanguage,
 } from './store.js';
 import {
@@ -274,6 +275,7 @@ export function registerIpcHandlers() {
       playlists,
       playQueue,
       playbackState,
+      hasEnabledPlugins: getPluginEnabledIds().length > 0,
       initialCover,
       initialLyrics,
     };
@@ -505,7 +507,7 @@ export function registerIpcHandlers() {
     return stats && stats.plays ? stats : emptyStats();
   });
 
-  handleMainIpc('stats:recordPlay', (event, songPath, kind) => {
+  handleMainIpc('stats:recordPlay', (event, songPath, kind, songMeta = null) => {
     if (
       typeof songPath !== 'string' ||
       (kind !== 'full' && kind !== 'loop') ||
@@ -514,7 +516,13 @@ export function registerIpcHandlers() {
       return null;
     }
     const raw = store.get('stats');
-    const next = recordPlay(raw && raw.plays ? raw : emptyStats(), songPath, kind, Date.now());
+    const next = recordPlay(
+      raw && raw.plays ? raw : emptyStats(),
+      songPath,
+      kind,
+      Date.now(),
+      songMeta
+    );
     store.set('stats', next);
     return Object.hasOwn(next.plays, songPath) ? next.plays[songPath] : null;
   });

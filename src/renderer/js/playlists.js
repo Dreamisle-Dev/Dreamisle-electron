@@ -30,10 +30,17 @@ import { buildFolderTree } from '../../shared/folder.js';
 import { groupSongsByAlbum } from '../../shared/albums.js';
 import { addSongToQueueEnd, moveSongToNext, removeSongFromQueue, setQueue } from './playlist.js';
 import { playSong } from './playback.js';
-import { openAlbums, closeAlbums, openOnlineExplore, closeOnlineExplore } from './lazy-overlays.js';
+import {
+  openAlbums,
+  closeAlbums,
+  openOnlineExplore,
+  closeOnlineExplore,
+  isOnlineExploreOpen,
+} from './lazy-overlays.js';
 
 // 文件夹树里被折叠的节点与分组折叠态（会话级，不持久化）
 const collapsedFolders = new Set();
+const collapsedPluginSections = new Set();
 let foldersSectionCollapsed = false;
 // 按 librarySongs 引用缓存专辑数，避免每次抽屉重渲染重复全量分组
 let cachedAlbumCountSource = null;
@@ -125,8 +132,9 @@ export function renderPlaylistsList({ force = false } = {}) {
       p.manifest.capabilities.includes('music-source')
   );
   if (onlineSources.length > 0) {
+    const onlineActive = state.activeQueue.type === 'online-playlist' || isOnlineExploreOpen();
     const onlineEntry = document.createElement('li');
-    onlineEntry.className = 'playlists-card online-entry-card';
+    onlineEntry.className = `playlists-card online-entry-card${onlineActive ? ' active' : ''}`;
     onlineEntry.id = 'btnDrawerOnline';
     onlineEntry.innerHTML = `
       ${ICON_ONLINE}
@@ -292,6 +300,67 @@ export function renderPlaylistsList({ force = false } = {}) {
     fragment.appendChild(empty);
   }
 
+  // 插件声明式左抽屉扩展槽位：未注册时零额外 DOM 节点，保持离线布局纯净
+  const pluginSections = state.pluginContributions?.drawerSections || [];
+  for (const sec of pluginSections) {
+    if (!sec || !sec.id || !sec.title) continue;
+    const collapseKey = `${sec.pluginId}:${sec.id}`;
+    const isCollapsed = sec.collapsible !== false && collapsedPluginSections.has(collapseKey);
+
+    appendDivider();
+    const headerLi = document.createElement('li');
+    if (sec.collapsible !== false) {
+      headerLi.className = 'playlists-section-label-wrap';
+      headerLi.innerHTML = `<button type="button" class="playlists-section-toggle" aria-expanded="${!isCollapsed}" title="${escapeHtml(sec.pluginName || sec.pluginId)}"><span>${escapeHtml(sec.title)}</span>${ICON_CHEVRON}</button>`;
+      headerLi.querySelector('.playlists-section-toggle').onclick = () => {
+        if (collapsedPluginSections.has(collapseKey)) collapsedPluginSections.delete(collapseKey);
+        else collapsedPluginSections.add(collapseKey);
+        renderPlaylistsList();
+      };
+    } else {
+      headerLi.className = 'playlists-section-label';
+      headerLi.textContent = sec.title;
+      headerLi.title = sec.pluginName || sec.pluginId;
+    }
+    fragment.appendChild(headerLi);
+
+    if (!isCollapsed) {
+      for (const item of sec.items || []) {
+        const li = document.createElement('li');
+        li.className = `playlists-card plugin-drawer-card${item.active ? ' active' : ''}`;
+        li.dataset.pluginId = sec.pluginId;
+        li.dataset.sectionId = sec.id;
+        li.dataset.itemId = item.id;
+        li.title = item.subtitle ? `${item.title} · ${item.subtitle}` : item.title;
+        li.innerHTML = `
+          <span class="playlists-card-name">${escapeHtml(item.title)}</span>
+          ${item.badge ? `<span class="playlists-card-count">${escapeHtml(item.badge)}</span>` : ''}`;
+        li.onclick = async (e) => {
+          if (e.detail === 0) return;
+          const res = await window.dreamApi.plugins?.invokeDrawerItemClick(
+            sec.pluginId,
+            sec.id,
+            item.id
+          );
+          if (res && !res.ok) {
+            const code = res.error?.code;
+            const key = code ? `plugins.err.${code}` : '';
+            const translated = key ? t(key) : '';
+            const msg =
+              translated && translated !== key
+                ? translated
+                : res.error?.message || t('plugins.err.INTERNAL_ERROR');
+            showToast(t('plugins.actionFailed', { msg }));
+          } else {
+            closeAlbums();
+            closeOnlineExplore();
+          }
+        };
+        fragment.appendChild(li);
+      }
+    }
+  }
+
   playlistsListEl.replaceChildren(fragment);
   playlistsListEl.scrollTop = prevScrollTop;
 }
@@ -449,6 +518,80 @@ function placeContextMenu() {
   contextMenu.style.top = `${Math.max(MENU_EDGE, Math.min(contextAnchor.y, maxY))}px`;
 }
 
+function matchesPluginContextScope(item, song) {
+  if (!item || !song) return false;
+  const isPlugin = song.source === 'plugin' || song.path?.startsWith('dream-track://');
+  if (item.when === 'local') return !isPlugin;
+  if (item.when === 'plugin') return isPlugin;
+  if (item.when === 'own-plugin') return isPlugin && song.pluginId === item.pluginId;
+  return true;
+}
+
+function buildContextTrackPayload(song) {
+  const isPlugin = song.source === 'plugin' || song.path?.startsWith('dream-track://');
+  return {
+    uri: song.path,
+    source: isPlugin ? 'plugin' : 'local',
+    ...(isPlugin && song.pluginId ? { pluginId: song.pluginId } : {}),
+    title: song.title || '',
+    artist: song.artist || 'Unknown',
+    album: song.album ?? null,
+    duration: Number.isFinite(song.duration) ? song.duration : null,
+  };
+}
+
+function renderPluginContextMenuItems(song) {
+  const container = document.getElementById('ctxPluginSection');
+  if (!container) return;
+  const matched = (state.pluginContributions?.contextMenu || []).filter((item) =>
+    matchesPluginContextScope(item, song)
+  );
+  if (matched.length === 0) {
+    container.hidden = true;
+    container.replaceChildren();
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const sep = document.createElement('div');
+  sep.className = 'context-menu-sep';
+  frag.appendChild(sep);
+
+  for (const item of matched) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `context-menu-item${item.danger ? ' danger' : ''}`;
+    btn.dataset.pluginId = item.pluginId;
+    btn.dataset.actionId = item.id;
+    btn.title = item.pluginName || item.pluginId;
+    btn.textContent = item.label;
+    btn.onclick = async () => {
+      const targetSong = contextSong;
+      closeContextMenu();
+      if (!targetSong) return;
+      const res = await window.dreamApi.plugins?.invokeContextMenuAction(
+        item.pluginId,
+        item.id,
+        buildContextTrackPayload(targetSong)
+      );
+      if (res && !res.ok) {
+        const code = res.error?.code;
+        const key = code ? `plugins.err.${code}` : '';
+        const translated = key ? t(key) : '';
+        const msg =
+          translated && translated !== key
+            ? translated
+            : res.error?.message || t('plugins.err.INTERNAL_ERROR');
+        showToast(t('plugins.actionFailed', { msg }));
+      }
+    };
+    frag.appendChild(btn);
+  }
+
+  container.replaceChildren(frag);
+  container.hidden = false;
+}
+
 export function openContextMenu(x, y, song, queueIndex = -1) {
   contextSong = song;
   contextQueueIndex = queueIndex;
@@ -458,6 +601,7 @@ export function openContextMenu(x, y, song, queueIndex = -1) {
   ctxRemoveFromQueue.style.display = inQueue ? 'block' : 'none';
   ctxAddToPlaylist.style.display = 'block';
   ctxPlaylistOptions.style.display = 'none';
+  renderPluginContextMenuItems(song);
   // 先挂 open 再量：opacity/transform 不参与布局，量到的就是最终尺寸
   contextMenu.classList.add('open');
   placeContextMenu();
@@ -903,6 +1047,15 @@ export function bindPlaylistsEvents() {
     if (state.playlistsView === 'detail') renderDetailSongs();
   });
   window.addEventListener('dreamisle:plugins-changed', () => {
+    if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();
+  });
+  window.addEventListener('dreamisle:plugin-contributions-changed', () => {
+    if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();
+  });
+  window.addEventListener('dreamisle:online-opened', () => {
+    if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();
+  });
+  window.addEventListener('dreamisle:online-closed', () => {
     if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();
   });
 

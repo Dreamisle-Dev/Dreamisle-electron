@@ -18,14 +18,58 @@ const SHUTDOWN_TIMEOUT_MS = 2000;
 const MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024; // 10MB
 const MAX_LOG_ENTRIES = 100;
 
+// 反向 host-rpc 权限表：未在 manifest.permissions 中显式声明对应权限一律拒绝
+const HOST_RPC_PERMISSION = Object.freeze({
+  'secrets.get': 'secrets',
+  'secrets.set': 'secrets',
+  'secrets.delete': 'secrets',
+  'player.getState': 'playerRead',
+  'queue.get': 'playerRead',
+  'player.play': 'playerControl',
+  'player.pause': 'playerControl',
+  'player.toggle': 'playerControl',
+  'player.next': 'playerControl',
+  'player.prev': 'playerControl',
+  'player.seek': 'playerControl',
+  'player.setVolume': 'playerControl',
+  'player.setPlayMode': 'playerControl',
+  'queue.playTracks': 'queueWrite',
+  'queue.playTrack': 'queueWrite',
+  'queue.insertNext': 'queueWrite',
+  'queue.append': 'queueWrite',
+  'queue.remove': 'queueWrite',
+  'queue.clear': 'queueWrite',
+  'library.getSongs': 'libraryRead',
+  'library.getStats': 'libraryRead',
+  'playlists.list': 'playlistsRead',
+  'playlists.create': 'playlistsWrite',
+  'playlists.rename': 'playlistsWrite',
+  'playlists.delete': 'playlistsWrite',
+  'playlists.addSong': 'playlistsWrite',
+  'playlists.removeSong': 'playlistsWrite',
+  'ui.toast': 'ui',
+  'ui.showDetail': 'ui',
+  'ui.setContextMenuItems': 'ui',
+  'ui.setDrawerSections': 'ui',
+  'ui.setCommands': 'ui',
+  'ui.setEqPresets': 'ui',
+  'files.readText': 'files',
+  'files.writeText': 'files',
+  'files.readBytes': 'files',
+  'files.writeBytes': 'files',
+  'files.delete': 'files',
+  'files.list': 'files',
+});
+
 export class PluginProcess {
-  constructor({ manifest, entryPath, storage, getConfig, getLocale, onStatusChange }) {
+  constructor({ manifest, entryPath, storage, getConfig, getLocale, onStatusChange, onHostRpc }) {
     this.manifest = manifest;
     this.entryPath = entryPath;
     this.storage = storage;
     this.getConfig = getConfig;
     this.getLocale = getLocale;
     this.onStatusChange = onStatusChange;
+    this.onHostRpc = onHostRpc;
 
     this.child = null;
     this.status = 'stopped'; // 'stopped' | 'starting' | 'running' | 'crashed'
@@ -209,6 +253,14 @@ export class PluginProcess {
 
     try {
       const { method, params } = msg;
+      const requiredPerm = HOST_RPC_PERMISSION[method];
+      if (requiredPerm && this.manifest.permissions?.[requiredPerm] !== true) {
+        throw new PluginError(
+          'PERMISSION_DENIED',
+          `Plugin "${this.manifest.id}" did not declare "${requiredPerm}" permission`
+        );
+      }
+
       if (method === 'http.fetch') {
         const result = await this.executeScopedHttpFetch(params);
         reply({ result });
@@ -224,22 +276,35 @@ export class PluginProcess {
         await this.storage.clear();
         reply({ result: true });
       } else if (method === 'secrets.get') {
-        if (!this.manifest.permissions?.secrets) {
-          throw new PluginError('PERMISSION_DENIED', 'Plugin did not declare secrets permission');
-        }
         reply({ result: await this.storage.getSecret(params?.key) });
       } else if (method === 'secrets.set') {
-        if (!this.manifest.permissions?.secrets) {
-          throw new PluginError('PERMISSION_DENIED', 'Plugin did not declare secrets permission');
-        }
         await this.storage.setSecret(params?.key, params?.value);
         reply({ result: true });
       } else if (method === 'secrets.delete') {
-        if (!this.manifest.permissions?.secrets) {
-          throw new PluginError('PERMISSION_DENIED', 'Plugin did not declare secrets permission');
-        }
         await this.storage.deleteSecret(params?.key);
         reply({ result: true });
+      } else if (method === 'files.readText') {
+        reply({ result: await this.storage.readFileText(params?.relPath) });
+      } else if (method === 'files.writeText') {
+        await this.storage.writeFileText(params?.relPath, params?.content);
+        reply({ result: true });
+      } else if (method === 'files.readBytes') {
+        const buf = await this.storage.readFileBytes(params?.relPath);
+        reply({ result: buf ? buf.toString('base64') : null });
+      } else if (method === 'files.writeBytes') {
+        const raw =
+          typeof params?.base64 === 'string'
+            ? Buffer.from(params.base64, 'base64')
+            : Buffer.alloc(0);
+        await this.storage.writeFileBytes(params?.relPath, raw);
+        reply({ result: true });
+      } else if (method === 'files.delete') {
+        reply({ result: await this.storage.deleteFile(params?.relPath) });
+      } else if (method === 'files.list') {
+        reply({ result: await this.storage.listFiles(params?.relDir) });
+      } else if (requiredPerm && typeof this.onHostRpc === 'function') {
+        const result = await this.onHostRpc(this.manifest.id, method, params || {});
+        reply({ result });
       } else {
         throw new PluginError('UNSUPPORTED', `Unknown host RPC: ${method}`);
       }

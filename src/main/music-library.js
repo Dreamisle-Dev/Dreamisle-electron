@@ -12,6 +12,7 @@ import {
   hasEnabledMusicSourcePlugin,
   matchOnlineCoverForLocalTrack,
   matchOnlineLyricsForLocalTrack,
+  transformLyricsWithPlugins,
 } from './plugins/plugin-manager.js';
 
 // 按需懒加载 music-metadata（冷导入 ~43ms）：常规冷启动命中曲库缓存与封面缩略图缓存时无需解析音频标签
@@ -606,8 +607,11 @@ function normalizeEmbeddedLyrics(raw) {
 // 优先读取同目录同名 .lrc 文件（自动识别 UTF-8/UTF-16/GBK/GB18030/Big5/Shift_JIS/EUC-KR/Win1252），其次读取内嵌歌词；
 // 插件曲目（dream-track://）路由到对应插件获取；本地无歌词时可选回退至已启用的在线歌词插件并缓存。
 export async function readLyrics(audioPath, allowedFolders, songMeta = null) {
+  const finalize = (raw) =>
+    raw ? transformLyricsWithPlugins(raw, { uri: audioPath, ...(songMeta || {}) }) : null;
+
   if (isPluginTrackUri(audioPath)) {
-    return fetchPluginLyrics(audioPath);
+    return finalize(await fetchPluginLyrics(audioPath));
   }
 
   const safeAudioPath = await resolveAllowedLibraryFile(audioPath, allowedFolders);
@@ -623,7 +627,7 @@ export async function readLyrics(audioPath, allowedFolders, songMeta = null) {
       const stat = await fs.stat(safeLrcPath);
       if (stat.isFile() && stat.size <= MAX_LRC_BYTES) {
         const rawBytes = await fs.readFile(safeLrcPath);
-        return decodeLyricsBuffer(rawBytes);
+        return finalize(decodeLyricsBuffer(rawBytes));
       }
     }
   } catch (e) {}
@@ -632,12 +636,12 @@ export async function readLyrics(audioPath, allowedFolders, songMeta = null) {
     const parseFile = await getParseFile();
     const metadata = await parseFile(safeAudioPath, { skipCovers: true });
     if (metadata.common && metadata.common.lyrics && metadata.common.lyrics.length > 0) {
-      return normalizeEmbeddedLyrics(metadata.common.lyrics[0]);
+      return finalize(normalizeEmbeddedLyrics(metadata.common.lyrics[0]));
     }
   } catch (err) {}
 
   if (songMeta && songMeta.title) {
-    return matchOnlineLyricsForLocalTrack(songMeta);
+    return finalize(await matchOnlineLyricsForLocalTrack(songMeta));
   }
   return null;
 }

@@ -5,21 +5,41 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  PLAY_MODES,
   PluginError,
   formatMediaUrl,
   formatTrackUri,
   parseTrackUri,
   serializePluginError,
+  validateCommand,
+  validateContextMenuItem,
+  validateDetailPanel,
+  validateDrawerSection,
+  validateEqPreset,
+  validateLyricsPayload,
   validateTrack,
 } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
 import { getMainWindow } from '../window.js';
+import { isAllowedSongIdSync } from '../security.js';
+import { emptyStats } from '../../shared/stats.js';
+import {
+  addSongToPlaylist,
+  createPlaylist,
+  deletePlaylist,
+  loadPlaylists,
+  notifyRendererPlaylistsChanged,
+  removeSongFromPlaylist,
+  renamePlaylist,
+} from '../playlists.js';
 import {
   clearPluginStoredState,
   getLanguage,
+  getMusicFolders,
   getPluginEnabledIds,
   getPluginStoredConfig,
   setPluginEnabledId,
   setPluginStoredConfig,
+  store,
 } from '../store.js';
 import { assertUrlAllowed } from './permissions.js';
 import { scopedFetch } from './scoped-fetch.js';
@@ -47,11 +67,16 @@ const pluginLifecycleOps = new Map(); // id -> 串行化启停/重启/卸载的�
 const startingWorkers = new Map(); // id -> 进行中的单飞启动 Promise，并发调用直接复用同一进程
 const restartingWorkers = new Map(); // id -> 进行中的单飞重启 Promise，连点或并发重启合并为一次
 const pluginStorages = new Map(); // id -> storage adapter
+const pluginContributions = new Map(); // id -> { contextMenu, drawerSections, commands, eqPresets }
 const trackSnapshots = new Map(); // dream-track://... -> PluginTrack
 const streamCache = new Map(); // `${pluginId}:${trackId}:${quality}` -> { stream, expiresAt }
 const coverCacheInflight = new Map();
 
+let hostExecSeq = 0;
+const pendingRendererExecs = new Map(); // reqId -> { resolve, reject, timer }
+
 let notifyTimer = null;
+let contribNotifyTimer = null;
 let lastNotifiedSummaryJson = '';
 let disposing = false;
 
@@ -137,12 +162,454 @@ function notifyRendererPluginsChanged({ immediate = false } = {}) {
   notifyTimer = setTimeout(flushRendererPluginsChanged, 40);
 }
 
+function getOrCreateContribBucket(pluginId) {
+  let bucket = pluginContributions.get(pluginId);
+  if (!bucket) {
+    bucket = { contextMenu: [], drawerSections: [], commands: [], eqPresets: [] };
+    pluginContributions.set(pluginId, bucket);
+  }
+  return bucket;
+}
+
+function seedStaticContributions(pluginId, manifest) {
+  const staticContrib = manifest?.contributions;
+  const bucket = {
+    contextMenu: Array.isArray(staticContrib?.contextMenu) ? [...staticContrib.contextMenu] : [],
+    drawerSections: [],
+    commands: Array.isArray(staticContrib?.commands) ? [...staticContrib.commands] : [],
+    eqPresets: Array.isArray(staticContrib?.eqPresets) ? [...staticContrib.eqPresets] : [],
+  };
+  pluginContributions.set(pluginId, bucket);
+}
+
+function clearPluginContributions(pluginId) {
+  if (pluginContributions.delete(pluginId)) {
+    notifyRendererContributionsChanged();
+  }
+}
+
+export function getAggregatedContributions() {
+  const contextMenu = [];
+  const drawerSections = [];
+  const commands = [];
+  const eqPresets = [];
+
+  for (const pluginId of getPluginEnabledIds()) {
+    const entry = installedPlugins.get(pluginId);
+    const proc = pluginProcesses.get(pluginId);
+    if (!entry || entry.invalid || !proc || proc.status !== 'running') continue;
+    const bucket = pluginContributions.get(pluginId);
+    if (!bucket) continue;
+    const pluginName = entry.manifest?.name || pluginId;
+
+    for (const item of bucket.contextMenu) {
+      contextMenu.push({ ...item, pluginId, pluginName });
+    }
+    for (const sec of bucket.drawerSections) {
+      drawerSections.push({ ...sec, pluginId, pluginName });
+    }
+    for (const cmd of bucket.commands) {
+      commands.push({ ...cmd, pluginId, pluginName });
+    }
+    for (const preset of bucket.eqPresets) {
+      eqPresets.push({
+        ...preset,
+        pluginId,
+        pluginName,
+        fullId: `plugin:${pluginId}:${preset.id}`,
+      });
+    }
+  }
+
+  return { contextMenu, drawerSections, commands, eqPresets };
+}
+
+function flushRendererContributionsChanged() {
+  contribNotifyTimer = null;
+  const win = getMainWindow();
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  win.webContents.send('plugins:contributions-changed', getAggregatedContributions());
+}
+
+function notifyRendererContributionsChanged({ immediate = false } = {}) {
+  if (immediate) {
+    if (contribNotifyTimer) {
+      clearTimeout(contribNotifyTimer);
+      contribNotifyTimer = null;
+    }
+    flushRendererContributionsChanged();
+    return;
+  }
+  if (contribNotifyTimer) return;
+  contribNotifyTimer = setTimeout(flushRendererContributionsChanged, 30);
+}
+
+function execInRenderer(pluginId, method, params, { timeoutMs = 5000 } = {}) {
+  const win = getMainWindow();
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
+    return Promise.reject(new PluginError('UNSUPPORTED', 'Main window is not available'));
+  }
+  const reqId = `exec-${++hostExecSeq}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingRendererExecs.delete(reqId);
+      reject(new PluginError('TIMEOUT', `Host action ${method} timed out`));
+    }, timeoutMs);
+    pendingRendererExecs.set(reqId, { resolve, reject, timer });
+    try {
+      win.webContents.send('plugins:host-exec', { reqId, pluginId, method, params });
+    } catch (err) {
+      pendingRendererExecs.delete(reqId);
+      clearTimeout(timer);
+      reject(new PluginError('INTERNAL_ERROR', err?.message || 'Failed to dispatch host action'));
+    }
+  });
+}
+
+export function resolveHostExecResponse(payload) {
+  if (!payload || typeof payload.reqId !== 'string') return;
+  const pending = pendingRendererExecs.get(payload.reqId);
+  if (!pending) return;
+  pendingRendererExecs.delete(payload.reqId);
+  clearTimeout(pending.timer);
+  if (payload.ok) {
+    pending.resolve(payload.result);
+  } else {
+    const err = payload.error || {};
+    pending.reject(
+      new PluginError(err.code || 'INTERNAL_ERROR', err.message || 'Host action failed')
+    );
+  }
+}
+
+function toHostTrackSummary(song) {
+  if (!song || typeof song.path !== 'string') return null;
+  const parsed = parseTrackUri(song.path);
+  return {
+    uri: song.path,
+    source: parsed ? 'plugin' : 'local',
+    ...(parsed ? { pluginId: parsed.pluginId, trackId: parsed.trackId } : {}),
+    title: song.title || '',
+    artist: song.artist || 'Unknown',
+    album: song.album ?? null,
+    duration: Number.isFinite(song.duration) ? song.duration : null,
+    bitrate: Number.isFinite(song.bitrate) ? song.bitrate : null,
+    sampleRate: Number.isFinite(song.sampleRate) ? song.sampleRate : null,
+    bitsPerSample: Number.isFinite(song.bitsPerSample) ? song.bitsPerSample : null,
+    codec: song.codec || null,
+    artworkUrl: song.artworkUrl || null,
+  };
+}
+
+function toHostPlaylist(pl) {
+  if (!pl || typeof pl !== 'object') return null;
+  return {
+    id: pl.id,
+    name: pl.name,
+    createdAt: pl.createdAt,
+    songs: Array.isArray(pl.songs) ? pl.songs.map(toHostTrackSummary).filter(Boolean) : [],
+  };
+}
+
+function resolveTrackInputForPlugin(pluginId, input) {
+  if (!input) return null;
+  const rawUri =
+    typeof input === 'string'
+      ? input.trim()
+      : typeof input === 'object' && !Array.isArray(input)
+        ? typeof input.uri === 'string'
+          ? input.uri.trim()
+          : typeof input.path === 'string'
+            ? input.path.trim()
+            : ''
+        : '';
+
+  if (rawUri) {
+    const parsed = parseTrackUri(rawUri);
+    if (parsed) {
+      const snap = trackSnapshots.get(rawUri);
+      if (snap) return toDreamisleSong(parsed.pluginId, snap);
+      if (typeof input === 'object' && input.title) {
+        const converted = toDreamisleSong(parsed.pluginId, { ...input, id: parsed.trackId });
+        if (converted) return converted;
+      }
+      return {
+        path: rawUri,
+        url: formatMediaUrl(parsed.pluginId, parsed.trackId),
+        title: parsed.trackId,
+        artist: 'Unknown',
+        album: null,
+        duration: null,
+        source: 'plugin',
+        pluginId: parsed.pluginId,
+        trackId: parsed.trackId,
+      };
+    }
+    if (!isAllowedSongIdSync(rawUri, getMusicFolders())) return null;
+    const cached = store.get('cachedPlaylist');
+    const found = Array.isArray(cached) ? cached.find((s) => s && s.path === rawUri) : null;
+    return found ? { ...found } : null;
+  }
+
+  if (typeof input === 'object' && !Array.isArray(input) && input.id && input.title) {
+    return toDreamisleSong(pluginId, input);
+  }
+  return null;
+}
+
+async function handlePluginHostRpc(pluginId, method, params) {
+  const entry = installedPlugins.get(pluginId);
+  const pluginName = entry?.manifest?.name || pluginId;
+
+  switch (method) {
+    case 'library.getSongs': {
+      const cached = store.get('cachedPlaylist');
+      return Array.isArray(cached) ? cached.map(toHostTrackSummary).filter(Boolean) : [];
+    }
+    case 'library.getStats': {
+      const raw = store.get('stats');
+      return raw && typeof raw === 'object' ? raw : emptyStats();
+    }
+    case 'playlists.list': {
+      return loadPlaylists().map(toHostPlaylist).filter(Boolean);
+    }
+    case 'playlists.create': {
+      const created = createPlaylist(params?.name);
+      notifyRendererPlaylistsChanged();
+      return toHostPlaylist(created);
+    }
+    case 'playlists.rename': {
+      const res = renamePlaylist(params?.id, params?.name);
+      if (res.ok) notifyRendererPlaylistsChanged();
+      return res.ok ? toHostPlaylist(res.playlist) : null;
+    }
+    case 'playlists.delete': {
+      const res = deletePlaylist(params?.id);
+      if (res.ok) notifyRendererPlaylistsChanged();
+      return res.ok;
+    }
+    case 'playlists.addSong': {
+      const song = resolveTrackInputForPlugin(pluginId, params?.track);
+      if (!song) {
+        throw new PluginError('INVALID_CONFIG', 'Track is invalid or outside allowed library');
+      }
+      const res = addSongToPlaylist(params?.playlistId, song);
+      if (res.ok && !res.duplicate) notifyRendererPlaylistsChanged();
+      return { ok: res.ok, duplicate: res.duplicate };
+    }
+    case 'playlists.removeSong': {
+      const res = removeSongFromPlaylist(params?.playlistId, params?.uri);
+      if (res.ok) notifyRendererPlaylistsChanged();
+      return res.ok;
+    }
+    case 'ui.toast': {
+      const msg = typeof params?.message === 'string' ? params.message.trim().slice(0, 240) : '';
+      if (!msg) return true;
+      const win = getMainWindow();
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('plugins:ui-toast', { pluginId, pluginName, message: msg });
+      }
+      return true;
+    }
+    case 'ui.showDetail': {
+      const panel = validateDetailPanel(params);
+      if (!panel) {
+        throw new PluginError('INVALID_CONFIG', 'Invalid detail panel payload');
+      }
+      const enrichedBlocks = panel.blocks.map((block) => {
+        if (block.type !== 'tracks') return block;
+        return {
+          ...block,
+          tracks: block.tracks.map((tr) => toDreamisleSong(pluginId, tr)).filter(Boolean),
+        };
+      });
+      const win = getMainWindow();
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('plugins:ui-detail', {
+          pluginId,
+          pluginName,
+          panel: { ...panel, blocks: enrichedBlocks },
+        });
+      }
+      return true;
+    }
+    case 'ui.setContextMenuItems': {
+      const bucket = getOrCreateContribBucket(pluginId);
+      const rawItems = Array.isArray(params?.items) ? params.items : [];
+      const seen = new Set();
+      const next = [];
+      for (const raw of rawItems) {
+        if (next.length >= 24) break;
+        const item = validateContextMenuItem(raw);
+        if (item && !seen.has(item.id)) {
+          seen.add(item.id);
+          next.push(item);
+        }
+      }
+      bucket.contextMenu = next;
+      notifyRendererContributionsChanged();
+      return true;
+    }
+    case 'ui.setDrawerSections': {
+      const bucket = getOrCreateContribBucket(pluginId);
+      const rawSecs = Array.isArray(params?.sections) ? params.sections : [];
+      const seen = new Set();
+      const next = [];
+      for (const raw of rawSecs) {
+        if (next.length >= 8) break;
+        const sec = validateDrawerSection(raw);
+        if (sec && !seen.has(sec.id)) {
+          seen.add(sec.id);
+          next.push(sec);
+        }
+      }
+      bucket.drawerSections = next;
+      notifyRendererContributionsChanged();
+      return true;
+    }
+    case 'ui.setCommands': {
+      const bucket = getOrCreateContribBucket(pluginId);
+      const rawCmds = Array.isArray(params?.commands) ? params.commands : [];
+      const seen = new Set();
+      const next = [];
+      for (const raw of rawCmds) {
+        if (next.length >= 24) break;
+        const cmd = validateCommand(raw);
+        if (cmd && !seen.has(cmd.id)) {
+          seen.add(cmd.id);
+          next.push(cmd);
+        }
+      }
+      bucket.commands = next;
+      notifyRendererContributionsChanged();
+      return true;
+    }
+    case 'ui.setEqPresets': {
+      const bucket = getOrCreateContribBucket(pluginId);
+      const rawPresets = Array.isArray(params?.presets) ? params.presets : [];
+      const seen = new Set();
+      const next = [];
+      for (const raw of rawPresets) {
+        if (next.length >= 32) break;
+        const preset = validateEqPreset(raw);
+        if (preset && !seen.has(preset.id)) {
+          seen.add(preset.id);
+          next.push(preset);
+        }
+      }
+      bucket.eqPresets = next;
+      notifyRendererContributionsChanged();
+      return true;
+    }
+    case 'player.getState':
+    case 'player.play':
+    case 'player.pause':
+    case 'player.toggle':
+    case 'player.next':
+    case 'player.prev':
+    case 'queue.get':
+    case 'queue.clear': {
+      return execInRenderer(pluginId, method, {});
+    }
+    case 'player.seek': {
+      const seconds = Number(params?.seconds);
+      if (!Number.isFinite(seconds) || seconds < 0) {
+        throw new PluginError('INVALID_CONFIG', 'seek seconds must be a non-negative number');
+      }
+      return execInRenderer(pluginId, method, { seconds });
+    }
+    case 'player.setVolume': {
+      const volume = Number(params?.volume);
+      if (!Number.isFinite(volume)) {
+        throw new PluginError('INVALID_CONFIG', 'volume must be a number in [0, 1]');
+      }
+      return execInRenderer(pluginId, method, { volume: Math.min(1, Math.max(0, volume)) });
+    }
+    case 'player.setPlayMode': {
+      const mode = String(params?.mode || '');
+      if (!PLAY_MODES.includes(mode)) {
+        throw new PluginError(
+          'INVALID_CONFIG',
+          `playMode must be one of: ${PLAY_MODES.join(', ')}`
+        );
+      }
+      return execInRenderer(pluginId, method, { mode });
+    }
+    case 'queue.playTracks': {
+      const rawTracks = Array.isArray(params?.tracks) ? params.tracks.slice(0, 500) : [];
+      const tracks = rawTracks
+        .map((tr) => resolveTrackInputForPlugin(pluginId, tr))
+        .filter(Boolean);
+      if (tracks.length === 0) {
+        throw new PluginError('INVALID_CONFIG', 'playTracks requires at least one valid track');
+      }
+      const startIndex = Number.isInteger(params?.startIndex)
+        ? Math.max(0, Math.min(tracks.length - 1, params.startIndex))
+        : 0;
+      const queueId =
+        typeof params?.queueId === 'string' && params.queueId.trim()
+          ? params.queueId.trim().slice(0, 128)
+          : undefined;
+      const queueTitle =
+        typeof params?.queueTitle === 'string' && params.queueTitle.trim()
+          ? params.queueTitle.trim().slice(0, 160)
+          : undefined;
+      return execInRenderer(pluginId, method, { tracks, startIndex, queueId, queueTitle });
+    }
+    case 'queue.playTrack':
+    case 'queue.insertNext': {
+      const track = resolveTrackInputForPlugin(pluginId, params?.track);
+      if (!track) {
+        throw new PluginError('INVALID_CONFIG', 'Invalid or unauthorized track');
+      }
+      return execInRenderer(pluginId, method, { track });
+    }
+    case 'queue.append': {
+      const rawTracks = Array.isArray(params?.tracks) ? params.tracks.slice(0, 500) : [];
+      const tracks = rawTracks
+        .map((tr) => resolveTrackInputForPlugin(pluginId, tr))
+        .filter(Boolean);
+      if (tracks.length === 0) return 0;
+      return execInRenderer(pluginId, method, { tracks });
+    }
+    case 'queue.remove': {
+      return execInRenderer(pluginId, method, { target: params?.target });
+    }
+    default:
+      throw new PluginError('UNSUPPORTED', `Unknown host RPC: ${method}`);
+  }
+}
+
 export function notifyRendererStreamError(songUri, err) {
   const win = getMainWindow();
   if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
     win.webContents.send('plugins:stream-error', {
       songUri,
       error: serializePluginError(err),
+    });
+  }
+}
+
+// 在线流解析成功后回推 SDK 标准的 StreamSource 音质规格（码率单位与本地曲库一致，均为 bps）
+export function notifyRendererStreamMeta(songUri, stream) {
+  if (!songUri || !stream || typeof stream !== 'object') return;
+  const rawBitrate = Number(stream.bitrate);
+  const bitrate = Number.isFinite(rawBitrate) && rawBitrate > 0 ? Math.round(rawBitrate) : null;
+  const rawSr = Number(stream.sampleRate);
+  const sampleRate = Number.isFinite(rawSr) && rawSr > 0 ? Math.round(rawSr) : null;
+  const rawBits = Number(stream.bitsPerSample);
+  const bitsPerSample = Number.isFinite(rawBits) && rawBits > 0 ? Math.round(rawBits) : null;
+  const codec =
+    typeof stream.codec === 'string' && stream.codec.trim()
+      ? stream.codec.trim().slice(0, 64)
+      : null;
+  if (!bitrate && !sampleRate && !bitsPerSample && !codec) return;
+
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('plugins:stream-meta', {
+      songUri,
+      meta: { bitrate, sampleRate, bitsPerSample, codec },
     });
   }
 }
@@ -317,6 +784,8 @@ async function startPluginWorkerUnlocked(pluginId) {
     throw new PluginError('UNSUPPORTED', `Plugin "${pluginId}" was disabled`);
   }
 
+  seedStaticContributions(pluginId, entry.manifest);
+
   let latestConfig = initialConfig;
   const proc = new PluginProcess({
     manifest: entry.manifest,
@@ -324,7 +793,15 @@ async function startPluginWorkerUnlocked(pluginId) {
     storage: getStorageFor(pluginId),
     getConfig: () => latestConfig,
     getLocale: () => getLanguage(),
-    onStatusChange: () => notifyRendererPluginsChanged(),
+    onHostRpc: handlePluginHostRpc,
+    onStatusChange: (id, status) => {
+      if (status === 'running') {
+        notifyRendererContributionsChanged();
+      } else if (status === 'stopped' || status === 'crashed') {
+        clearPluginContributions(id);
+      }
+      notifyRendererPluginsChanged();
+    },
   });
   const origPush = proc.pushConfig.bind(proc);
   proc.pushConfig = (cfg) => {
@@ -376,6 +853,7 @@ async function stopPluginWorkerUnlocked(pluginId) {
       pluginProcesses.delete(pluginId);
     }
   }
+  clearPluginContributions(pluginId);
   // 清理该插件的流缓存
   const prefix = `${pluginId}:`;
   for (const key of streamCache.keys()) {
@@ -968,11 +1446,174 @@ export function emitLifecycleTrackComplete(payload) {
   dispatchLifecycle('lifecycle.onTrackComplete', payload);
 }
 
+export function emitLifecycleTrackError(songUriOrPayload, err = null) {
+  let track = null;
+  let serializedError = null;
+  if (typeof songUriOrPayload === 'string') {
+    const parsed = parseTrackUri(songUriOrPayload);
+    const snap = trackSnapshots.get(songUriOrPayload);
+    track = {
+      uri: songUriOrPayload,
+      source: parsed ? 'plugin' : 'local',
+      ...(parsed ? { pluginId: parsed.pluginId } : {}),
+      title: snap?.title || parsed?.trackId || songUriOrPayload,
+      artist: snap?.artist || 'Unknown',
+      album: snap?.album ?? null,
+      duration: snap?.duration ?? null,
+    };
+    serializedError = serializePluginError(err);
+  } else if (songUriOrPayload && typeof songUriOrPayload === 'object') {
+    track = songUriOrPayload.track || null;
+    serializedError = serializePluginError(songUriOrPayload.error || err);
+  }
+  if (!track) return;
+  dispatchLifecycle('lifecycle.onTrackError', { track, error: serializedError });
+}
+
+// ── 跨插件管线扩展（歌词后处理 / 多源流回退 / 声明式 UI 回调） ──
+
+function normalizeRawLyricsToPayload(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') return { lrc: raw };
+  if (typeof raw === 'object') {
+    if (raw.pluginLyrics) {
+      return validateLyricsPayload(raw);
+    }
+    if (Array.isArray(raw.syncText) && raw.syncText.length > 0) {
+      const lines = raw.syncText
+        .filter((item) => item && Number.isFinite(item.timestamp))
+        .map((item) => ({
+          time: Math.max(0, Math.round(item.timestamp)),
+          text: typeof item.text === 'string' ? item.text : '',
+        }));
+      return lines.length > 0 ? { lines } : null;
+    }
+    if (typeof raw.text === 'string' && raw.text.trim()) {
+      return { lrc: raw.text };
+    }
+  }
+  return null;
+}
+
+export async function transformLyricsWithPlugins(rawLyrics, songInfo = null) {
+  if (!rawLyrics) return rawLyrics;
+  const transformers = [];
+  for (const pluginId of getPluginEnabledIds()) {
+    const entry = installedPlugins.get(pluginId);
+    if (!entry || entry.invalid || !entry.manifest.capabilities.includes('lyrics-transformer')) {
+      continue;
+    }
+    const proc = getRunningProcess(pluginId);
+    if (proc) transformers.push(proc);
+  }
+  if (transformers.length === 0) return rawLyrics;
+
+  let current = normalizeRawLyricsToPayload(rawLyrics);
+  if (!current) return rawLyrics;
+
+  const uri = typeof songInfo?.uri === 'string' ? songInfo.uri : '';
+  const parsed = uri ? parseTrackUri(uri) : null;
+  const snap = uri ? trackSnapshots.get(uri) : null;
+  const track = {
+    uri,
+    source: parsed ? 'plugin' : 'local',
+    ...(parsed ? { pluginId: parsed.pluginId } : {}),
+    title: songInfo?.title || snap?.title || parsed?.trackId || '',
+    artist: songInfo?.artist || snap?.artist || 'Unknown',
+    album: songInfo?.album ?? snap?.album ?? null,
+    duration: songInfo?.duration ?? snap?.duration ?? null,
+  };
+
+  let mutated = false;
+  for (const proc of transformers) {
+    try {
+      const next = await proc.invoke(
+        'lyrics.transformLyrics',
+        { payload: current, track },
+        { timeoutMs: 4000 }
+      );
+      if (next) {
+        current = next;
+        mutated = true;
+      }
+    } catch {}
+  }
+  return mutated ? { pluginLyrics: true, ...current } : rawLyrics;
+}
+
+export async function resolveFallbackPluginStream(
+  songUri,
+  { failedPluginId = '', errorCode = 'INTERNAL_ERROR', quality = 'lossless' } = {}
+) {
+  const parsed = parseTrackUri(songUri);
+  const snap = trackSnapshots.get(songUri);
+  const track = {
+    uri: songUri,
+    source: parsed ? 'plugin' : 'local',
+    ...(parsed ? { pluginId: parsed.pluginId } : {}),
+    title: snap?.title || parsed?.trackId || '',
+    artist: snap?.artist || 'Unknown',
+    album: snap?.album ?? null,
+    duration: snap?.duration ?? null,
+  };
+  if (!track.title) return null;
+
+  for (const pluginId of getPluginEnabledIds()) {
+    if (pluginId === failedPluginId) continue;
+    const entry = installedPlugins.get(pluginId);
+    if (!entry || entry.invalid || !entry.manifest.capabilities.includes('stream-fallback')) {
+      continue;
+    }
+    const proc = getRunningProcess(pluginId);
+    if (!proc) continue;
+    try {
+      const stream = await proc.invoke(
+        'source.resolveFallbackStream',
+        { track, failedPluginId, errorCode, quality },
+        { timeoutMs: 9000 }
+      );
+      if (!stream?.url) continue;
+      assertUrlAllowed(stream.url, entry.manifest.permissions);
+      return { stream, permissions: entry.manifest.permissions, pluginId };
+    } catch {}
+  }
+  return null;
+}
+
+export async function invokePluginContextMenuAction(pluginId, actionId, track) {
+  const { proc } = await requireRunningPlugin(pluginId);
+  return proc.invoke('ui.onContextMenuAction', { actionId, track }, { timeoutMs: 12000 });
+}
+
+export async function invokePluginDrawerItemClick(pluginId, sectionId, itemId) {
+  const { proc } = await requireRunningPlugin(pluginId);
+  return proc.invoke('ui.onDrawerItemClick', { sectionId, itemId }, { timeoutMs: 12000 });
+}
+
+export async function invokePluginCommand(pluginId, commandId) {
+  const { proc } = await requireRunningPlugin(pluginId);
+  return proc.invoke('ui.onCommand', { commandId }, { timeoutMs: 12000 });
+}
+
+export async function invokePluginDetailAction(pluginId, actionId, payload) {
+  const { proc } = await requireRunningPlugin(pluginId);
+  return proc.invoke('ui.onDetailAction', { actionId, payload }, { timeoutMs: 12000 });
+}
+
 export async function disposePlugins() {
   disposing = true;
   if (notifyTimer) {
     clearTimeout(notifyTimer);
     notifyTimer = null;
+  }
+  if (contribNotifyTimer) {
+    clearTimeout(contribNotifyTimer);
+    contribNotifyTimer = null;
+  }
+  for (const [reqId, pending] of pendingRendererExecs) {
+    clearTimeout(pending.timer);
+    pending.reject(new PluginError('UNSUPPORTED', 'Application is shutting down'));
+    pendingRendererExecs.delete(reqId);
   }
   const ids = new Set([
     ...pluginProcesses.keys(),
@@ -985,6 +1626,7 @@ export async function disposePlugins() {
     stops.push(stopPluginWorker(pluginId));
   }
   await Promise.allSettled(stops);
+  pluginContributions.clear();
   streamCache.clear();
   trackSnapshots.clear();
 }

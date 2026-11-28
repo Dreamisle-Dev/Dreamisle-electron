@@ -104,6 +104,25 @@ export function pushTaskbarPlayback(force = false) {
 // 拖动进度条直接拖到末尾会触发 ended,此类不计入完整播放:记录最近一次 seek 时间用于过滤
 let lastSeekAt = 0;
 
+function setBufferingState(isBuffering) {
+  if (btnPlay) btnPlay.classList.toggle('is-buffering', Boolean(isBuffering));
+}
+
+function buildRecordPlayMeta(song) {
+  if (!song || !song.path?.startsWith('dream-track://')) return null;
+  return {
+    title: song.title || '',
+    artist: song.artist || '',
+    album: song.album || null,
+    duration: Number.isFinite(song.duration) ? song.duration : null,
+    url: song.url || '',
+    source: 'plugin',
+    pluginId: song.pluginId || null,
+    trackId: song.trackId || null,
+    artworkUrl: song.artworkUrl || null,
+  };
+}
+
 // 系统媒体控制（Windows SMTC / 媒体键）。媒体键行为加在下面的 setActionHandler 里，
 // 不要另用 globalShortcut 注册 —— 会和这条管道抢，表现为系统浮层不出现。
 const mediaSession = navigator.mediaSession || null;
@@ -219,9 +238,11 @@ export function playSong(index, { fromShuffle = false } = {}) {
     shuffleSession.syncCurrent(state.songs, index);
   }
   const song = state.songs[index];
-  if (song.source === 'plugin' || song.path.startsWith('dream-track://')) {
+  const isOnline = song.source === 'plugin' || song.path.startsWith('dream-track://');
+  if (isOnline) {
     window.dreamApi.plugins?.registerTracks([song]);
   }
+  setBufferingState(isOnline);
 
   setAudioSource(song.url);
   audio.play().catch(() => {});
@@ -611,6 +632,7 @@ function registerMediaSessionHandlers() {
 // 空库复位（如移除最后一个文件夹）：停止播放并复位界面与封面状态
 export function resetToEmptyLibrary() {
   if (cancelActiveScrub) cancelActiveScrub(false);
+  setBufferingState(false);
   coverRequestToken++;
   clearTimeout(coverCoalesceTimer);
   coverCoalesceTimer = null;
@@ -927,9 +949,41 @@ export function bindPlaybackEvents() {
     setPlaybackState(true);
     emitPluginPlaybackState();
   });
+  audio.addEventListener('playing', () => {
+    setBufferingState(false);
+  });
+  audio.addEventListener('canplay', () => {
+    setBufferingState(false);
+  });
+  audio.addEventListener('waiting', () => {
+    if (!audio.paused && typeof audio.src === 'string' && audio.src.startsWith('dream-media://')) {
+      setBufferingState(true);
+    }
+  });
   audio.addEventListener('pause', () => {
+    setBufferingState(false);
     setPlaybackState(false);
     emitPluginPlaybackState();
+  });
+  audio.addEventListener('error', () => {
+    setBufferingState(false);
+    const current = state.songs[state.currentIndex];
+    if (current && typeof current.path === 'string' && !current.path.startsWith('dream-track://')) {
+      window.dreamApi.plugins?.emitTrackError({
+        track: {
+          uri: current.path,
+          source: 'local',
+          title: current.title || '',
+          artist: current.artist || 'Unknown',
+          album: current.album ?? null,
+          duration: Number.isFinite(current.duration) ? current.duration : null,
+        },
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: audio.error?.message || 'Audio playback failed',
+        },
+      });
+    }
   });
   audio.addEventListener('seeked', () => {
     emitPluginPlaybackState();
@@ -970,10 +1024,11 @@ export function bindPlaybackEvents() {
     }
   });
 
-  // 在线插件音频流错误提示（如需要登录 / VIP 限制 / 地区版权 / 频控）
+  // 在线插件音频流错误提示（透传插件返回的错误码与提示，具体过滤/降级策略由插件自行决定）
   window.dreamApi.plugins?.onStreamError(({ songUri, error }) => {
     const current = state.songs[state.currentIndex];
     if (!current || current.path !== songUri) return;
+    setBufferingState(false);
     const code = error?.code || 'INTERNAL_ERROR';
     const key = `plugins.err.${code}`;
     const translated = t(key);
@@ -981,6 +1036,29 @@ export function bindPlaybackEvents() {
       translated !== key ? translated : error?.message || t('plugins.err.INTERNAL_ERROR');
     showSyncToast(text);
     updatePlayButton(false);
+  });
+
+  // 在线插件流音质规格回填（码率/采样率/位深/编码），实时同步统计面板的 Hi-Res / SQ / HQ 分级
+  window.dreamApi.plugins?.onStreamMeta(({ songUri, meta }) => {
+    if (!songUri || !meta || typeof meta !== 'object') return;
+    const applyPatch = (list) => {
+      let patched = false;
+      for (const item of list || []) {
+        if (!item || item.path !== songUri) continue;
+        if (meta.bitrate) item.bitrate = meta.bitrate;
+        if (meta.sampleRate) item.sampleRate = meta.sampleRate;
+        if (meta.bitsPerSample) item.bitsPerSample = meta.bitsPerSample;
+        if (meta.codec) item.codec = meta.codec;
+        patched = true;
+      }
+      return patched;
+    };
+    const changed = applyPatch(state.songs) || applyPatch(state.originalSongs);
+    if (changed) {
+      window.dispatchEvent(
+        new CustomEvent('dreamisle:song-meta-updated', { detail: { songUri, meta } })
+      );
+    }
   });
 
   audio.addEventListener('seeking', () => {
@@ -998,8 +1076,11 @@ export function bindPlaybackEvents() {
     // 完整播放计次;单曲循环模式下额外计一次循环重播(在切歌前捕获当前歌曲)
     const finished = state.songs[state.currentIndex];
     if (finished && Date.now() - lastSeekAt > 1000) {
-      window.dreamApi.recordPlay(finished.path, 'full').catch(() => {});
-      if (state.playMode === 1) window.dreamApi.recordPlay(finished.path, 'loop').catch(() => {});
+      const playMeta = buildRecordPlayMeta(finished);
+      window.dreamApi.recordPlay(finished.path, 'full', playMeta).catch(() => {});
+      if (state.playMode === 1) {
+        window.dreamApi.recordPlay(finished.path, 'loop', playMeta).catch(() => {});
+      }
       const lifecycleTrack = toLifecycleTrack(finished);
       if (lifecycleTrack) {
         window.dreamApi.plugins?.emitTrackComplete({

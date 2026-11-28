@@ -31,18 +31,28 @@ export async function syncLibrary({ manual = false } = {}) {
   const changed = result.added > 0 || result.removed > 0;
 
   if (changed) {
-    if (state.activeQueue.type === 'playlist') {
-      // 歌单队列中：只更新曲库缓存，不打断播放；随后清理歌单里已失效的歌曲
+    const isPluginAlbum =
+      state.activeQueue.type === 'album' &&
+      typeof state.activeQueue.key === 'string' &&
+      state.activeQueue.key.startsWith('plugin:');
+    if (
+      state.activeQueue.type === 'playlist' ||
+      state.activeQueue.type === 'online-playlist' ||
+      isPluginAlbum
+    ) {
+      // 歌单/在线歌单/在线专辑队列中：只更新本地曲库缓存，不打断播放；随后清理本地歌单里已失效的歌曲
       state.librarySongs = [...result.playlist];
       window.dispatchEvent(new Event('dreamisle:library-changed'));
       await prunePlaylistsFromLibrary();
     } else if (state.activeQueue.type === 'custom') {
-      // 手动排序的队列：剔除曲库里已不存在的歌，再按当前队列重建
+      // 手动排序的队列：仅剔除本地已不存在的曲目，保留在线插件曲目（dream-track://）不被误清
       state.librarySongs = [...result.playlist];
       window.dispatchEvent(new Event('dreamisle:library-changed'));
       const valid = new Set(state.librarySongs.map((song) => song.path));
       setQueue(
-        state.songs.filter((song) => valid.has(song.path)),
+        state.songs.filter(
+          (song) => song.path.startsWith('dream-track://') || valid.has(song.path)
+        ),
         { type: 'custom' }
       );
       await prunePlaylistsFromLibrary();
