@@ -56,6 +56,7 @@ const dict = {
     'help.statsToggle': '呼出 / 折叠播放统计',
     'help.holdHint': '长按 0.5 秒',
     'help.miniMode': '切换小窗模式',
+    'help.lyricStage': '云阶歌词',
     'help.fullscreen': '切换全屏',
     'help.desktopLyrics': '桌面歌词',
     'help.taskbarLyrics': '任务栏歌词',
@@ -367,6 +368,8 @@ const dict = {
     'online.openSettings': '管理插件',
     'online.trackCount': '{n} 首',
     'online.unknownSource': '在线音源',
+    'lyricStage.upcoming': '将至',
+    'lyricStage.browseHint': '预览第 {cur} / {total} 句 · 点击跳转',
   },
   en: {
     'app.waitingForMusic': 'Waiting for music...',
@@ -422,6 +425,7 @@ const dict = {
     'help.statsToggle': 'Show / hide playback statistics',
     'help.holdHint': 'hold 0.5s',
     'help.miniMode': 'Toggle mini mode',
+    'help.lyricStage': 'Cloud Ladder lyrics',
     'help.fullscreen': 'Toggle fullscreen',
     'help.desktopLyrics': 'Desktop lyrics',
     'help.taskbarLyrics': 'Taskbar lyrics',
@@ -740,6 +744,8 @@ const dict = {
     'online.openSettings': 'Manage plugins',
     'online.trackCount': '{n} tracks',
     'online.unknownSource': 'Online source',
+    'lyricStage.upcoming': 'UP NEXT',
+    'lyricStage.browseHint': 'Previewing line {cur} / {total} · Click to seek',
   },
 };
 

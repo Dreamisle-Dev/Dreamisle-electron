@@ -30,7 +30,7 @@ import { resolveSongMeta } from '../../shared/song-metadata.js';
 import { escapeHtml } from './helpers.js';
 import { playSingleTrackInQueue } from './playlist.js';
 import { playSong } from './playback.js';
-import { closeAlbums, closeOnlineExplore, closeSettings } from './lazy-overlays.js';
+import { closeAlbums, closeLyricStage, closeOnlineExplore, closeSettings } from './lazy-overlays.js';
 
 const TIER_LABELS = { hires: 'Hi-Res', sq: 'SQ', hq: 'HQ', other: 'Other' };
 const CHART_LIMIT = 20;
@@ -53,6 +53,7 @@ export function openStats() {
   closeAlbums();
   closeOnlineExplore();
   closeSettings();
+  closeLyricStage();
   syncVinylSpin();
   refreshStats();
 }

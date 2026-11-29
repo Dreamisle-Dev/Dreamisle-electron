@@ -58,6 +58,10 @@ import {
   handleAlbumsKeydown,
   closeOnlineExplore,
   isOnlineExploreOpen,
+  toggleLyricStage,
+  closeLyricStage,
+  isLyricStageOpen,
+  handleLyricStageKeydown,
 } from './lazy-overlays.js';
 import { initMouseFollow, updateProgressStyle, applyThemeMode } from './theme.js';
 import { applyPerformanceMode } from './performance.js';
@@ -236,6 +240,13 @@ window.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    // F6：独立于输入框外，切换沉浸式动效歌词
+    if (e.key === 'F6') {
+      e.preventDefault();
+      if (!e.repeat && !state.isMiniMode) toggleLyricStage();
+      return;
+    }
+
     // F11（及 macOS 的 Ctrl+Cmd+F）：独立于输入框外，切换应用全屏
     if (e.key === 'F11' || (platform === 'darwin' && e.ctrlKey && e.metaKey && e.code === 'KeyF')) {
       e.preventDefault();
@@ -280,6 +291,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       } else if (isOnlineExploreOpen()) {
         e.preventDefault();
         closeOnlineExplore();
+      } else if (isLyricStageOpen()) {
+        e.preventDefault();
+        closeLyricStage();
       } else if (state.isFullscreen) {
         e.preventDefault();
         window.dreamApi.setFullscreen(false);
@@ -292,6 +306,9 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     // 专辑墙打开时，方向键与 Enter 优先交由 Cover Flow 浏览与翻面
     if (handleAlbumsKeydown(e)) return;
+
+    // 云阶歌词打开时，T 切换翻译、上下键跳句
+    if (handleLyricStageKeydown(e)) return;
 
     // Space：播放/暂停
     if (e.code === 'Space') {
@@ -336,7 +353,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
       altTimer = setTimeout(() => {
         togglePlaylistDrawer();
-        closeStats(); // 互斥：打开抽屉关统计浮层
+        closeStats(); // 互斥：打开抽屉关统计与动效歌词浮层
+        closeLyricStage();
         altTimer = null;
       }, 500);
     }
@@ -348,7 +366,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
       ctrlTimer = setTimeout(() => {
         togglePlaylistsDrawer();
-        closeStats(); // 互斥：打开抽屉关统计浮层
+        closeStats(); // 互斥：打开抽屉关统计与动效歌词浮层
+        closeLyricStage();
         ctrlTimer = null;
       }, 500);
     }
@@ -411,6 +430,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       state.isMiniMode = true;
       closeAlbums();
       closeOnlineExplore();
+      closeLyricStage();
       document.body.classList.add('mini-mode');
     } else {
       state.isMiniMode = false;

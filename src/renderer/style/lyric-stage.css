@@ -1,0 +1,667 @@
+/* F6 云阶歌词舞台（与 Dreamisle 主界面共享 .ambient-bg 环境光场、底部 .player-bar 与原生翻译开关）
+   色彩、字阶、描边与动效全部遵循 tokens.css 设计令牌，确保浅色 / 暗色 / 性能模式风格完全一致。 */
+
+body.lyric-stage-open .album-art-container,
+body.lyric-stage-open .lyrics-container {
+  opacity: 0 !important;
+  visibility: hidden;
+  pointer-events: none !important;
+}
+
+body.lyric-stage-open .album-art-container,
+body.lyric-stage-open .lyric-text.overflowing,
+body.lyric-stage-open .lyric-translation.overflowing {
+  animation-play-state: paused !important;
+}
+
+/* 黑胶已隐藏，顶栏控制键恢复跟随主题的 --chrome（与专辑墙 albums-open 保持一致） */
+body.lyric-stage-open .titlebar-controls {
+  color: var(--chrome);
+}
+
+body.lyric-stage-open .titlebar-controls svg {
+  filter: none;
+}
+
+body.lyric-stage-open .titlebar-btn:hover {
+  background-color: var(--row-hover);
+  color: var(--ink1);
+}
+
+.lyric-stage-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  padding-bottom: 130px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  contain: layout style;
+  background: transparent;
+  color: var(--ink1);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.985);
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 260ms;
+}
+
+.lyric-stage-overlay.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: scale(1);
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+/* 底部传输条自动收起时，舞台自然舒展占满全屏高度 */
+body.bar-hidden .lyric-stage-overlay {
+  padding-bottom: 0;
+}
+
+body.mini-mode .lyric-stage-overlay {
+  display: none !important;
+}
+
+.lyric-stage-overlay:not(.open) .ls-intro-dots i {
+  animation-play-state: paused !important;
+}
+
+/* 滚轮浏览提示胶囊 */
+.ls-browse-pill {
+  position: absolute;
+  left: 50%;
+  top: 44px;
+  transform: translate(-50%, -4px);
+  z-index: 11;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  color: var(--ink2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+}
+
+body.is-fullscreen .ls-browse-pill {
+  top: 22px;
+}
+
+.ls-browse-pill.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ── 云阶主舞台 ── */
+.ls-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 巨型极细行号水印（使用 --ink1 低不透明描边，融入 Dreamisle 留白气质） */
+.ls-watermark {
+  position: absolute;
+  left: clamp(28px, 6vw, 96px);
+  top: 50%;
+  transform: translateY(-54%);
+  font-size: clamp(128px, 23vw, 300px);
+  font-weight: 700;
+  line-height: 0.88;
+  letter-spacing: -0.06em;
+  font-variant-numeric: tabular-nums;
+  color: transparent;
+  -webkit-text-stroke: 1.25px color-mix(in srgb, var(--ink1) 12%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition:
+    opacity 380ms ease,
+    transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ls-watermark.visible {
+  opacity: 1;
+  transform: translateY(-50%);
+}
+
+/* 阶梯歌词画布（±3 滑动窗口，Keyed 物理连续位移） */
+.ls-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.ls-line {
+  --offset: 0;
+  --abs-offset: 0;
+  --y: 0px;
+  --scale: 1;
+  --line-progress: 0;
+  position: absolute;
+  left: clamp(56px, 11.5vw, 190px);
+  top: 50%;
+  width: fit-content;
+  max-width: min(76vw, 1020px, calc(100vw - clamp(56px, 11.5vw, 190px) - 140px));
+  margin: 0;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 7px;
+  transform-origin: left center;
+  will-change: transform, opacity, filter;
+  transform: translate3d(
+      calc(var(--offset) * 32px),
+      calc(-50% + var(--y, 0px)),
+      0
+    )
+    scale(var(--scale, 1));
+  opacity: max(0, calc(1 - var(--abs-offset) * 0.32));
+  filter: blur(calc(var(--abs-offset) * 1.45px));
+  transition:
+    transform 580ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 400ms ease,
+    filter 400ms ease;
+}
+
+.ls-line.entering {
+  transition: none !important;
+}
+
+.ls-line.is-active {
+  opacity: 1;
+  filter: blur(0px);
+  z-index: 4;
+}
+
+.ls-line:not(.is-active):hover {
+  opacity: 0.92;
+  filter: blur(0px);
+}
+
+.ls-line:not(.is-active):hover .ls-line-text {
+  color: var(--lyric-1);
+}
+
+.ls-line-meta {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink4);
+  transition: color 300ms ease;
+}
+
+.ls-line.is-active .ls-line-meta {
+  color: var(--ink3);
+}
+
+.ls-line-text {
+  display: inline-block;
+  font-size: clamp(28px, 3.6vw, 52px);
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+  color: var(--lyric-2);
+  overflow-wrap: break-word;
+  text-wrap: balance;
+  transition: color 300ms ease;
+}
+
+.ls-line.is-long .ls-line-text {
+  font-size: clamp(23px, 2.8vw, 40px);
+  line-height: 1.28;
+}
+
+.ls-line.is-active .ls-line-text {
+  color: var(--lyric-1);
+}
+
+/* 底部行：宽度锚定到原文真实最宽可见笔迹（--ink-w），左侧进度条、右侧译文精确落于原文右缘下方 */
+.ls-line-foot {
+  width: var(--ink-w, 100%);
+  min-width: min(100%, 180px);
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: 2px;
+}
+
+.ls-line-trans {
+  margin-left: auto;
+  font-size: clamp(14px, 1.35vw, 20px);
+  font-weight: 400;
+  line-height: 1.44;
+  color: var(--lyric-4);
+  text-align: right;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+  transition: color 300ms ease;
+}
+
+.ls-line.is-active .ls-line-trans {
+  color: var(--lyric-3);
+}
+
+/* 行内细线进度条：沿用 Dreamisle 统一的单色墨阶 --bar-fill / --track */
+.ls-line-rule {
+  display: none;
+  position: relative;
+  height: 2px;
+  flex: 1 1 88px;
+  max-width: min(280px, 32vw);
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.ls-line.is-active .ls-line-rule {
+  display: block;
+}
+
+/* 无译文且非当前行时折叠空脚部，避免多余占位 */
+.ls-line:not(.is-active) .ls-line-foot:not(:has(.ls-line-trans)) {
+  display: none;
+}
+
+.ls-line-rule i {
+  display: block;
+  height: 100%;
+  width: calc(var(--line-progress, 0) * 100%);
+  border-radius: inherit;
+  background: var(--bar-fill);
+}
+
+/* 逐字高亮：与主界面 .lyric-word 保持同一套克制干净的墨色渐变 */
+.ls-line .lyric-word {
+  display: inline;
+  white-space: pre-wrap;
+}
+
+.ls-line.is-active .lyric-word.todo {
+  color: color-mix(in srgb, var(--lyric-1) 38%, transparent);
+}
+
+.ls-line.is-active .lyric-word.done {
+  color: var(--lyric-1);
+}
+
+.ls-line.is-active .lyric-word.sweeping {
+  background-image: linear-gradient(
+    90deg,
+    var(--lyric-1) 0%,
+    var(--lyric-1) var(--wp-a, 0%),
+    color-mix(in srgb, var(--lyric-1) 38%, transparent) var(--wp-b, 0%),
+    color-mix(in srgb, var(--lyric-1) 38%, transparent) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ── 前奏等待态 ── */
+.ls-intro {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  padding: 0 clamp(56px, 11.5vw, 190px);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(8px);
+  transition:
+    opacity 320ms ease,
+    transform 320ms ease;
+}
+
+.ls-intro.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ls-intro-dots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ls-intro-dots i {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink2);
+  opacity: 0.26;
+  animation: lsIntroPulse 1.5s ease-in-out infinite;
+}
+
+.ls-intro-dots i:nth-child(2) {
+  animation-delay: 0.24s;
+}
+
+.ls-intro-dots i:nth-child(3) {
+  animation-delay: 0.48s;
+}
+
+@keyframes lsIntroPulse {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.88;
+    transform: scale(1.18);
+  }
+}
+
+.ls-intro-upcoming {
+  font-size: clamp(20px, 2.2vw, 30px);
+  font-weight: 600;
+  color: var(--lyric-3);
+  max-width: min(74vw, 820px);
+}
+
+/* ── 无歌词 / 空库态 ── */
+.ls-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 clamp(56px, 11.5vw, 190px);
+}
+
+.lyric-stage-overlay.is-empty .ls-empty {
+  display: flex;
+}
+
+.ls-empty-title {
+  margin: 0;
+  font-size: clamp(28px, 3.4vw, 48px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--lyric-1);
+  max-width: min(74vw, 860px);
+}
+
+.ls-empty-artist {
+  margin: 0;
+  font-size: clamp(15px, 1.5vw, 20px);
+  color: var(--ink2);
+}
+
+.ls-empty-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--ink4);
+}
+
+/* ── 静态纯文本歌词 ── */
+.ls-static-wrap {
+  position: absolute;
+  inset: 40px 0 24px;
+  z-index: 6;
+  display: none;
+  overflow-y: auto;
+  padding: clamp(56px, 12vh, 140px) clamp(56px, 11.5vw, 190px);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+}
+
+.lyric-stage-overlay.is-static .ls-static-wrap {
+  display: block;
+}
+
+.ls-static-line {
+  margin: 0 0 14px;
+  max-width: 780px;
+  font-size: clamp(20px, 2.1vw, 28px);
+  font-weight: 600;
+  line-height: 1.52;
+  color: var(--lyric-1);
+  opacity: 0.9;
+}
+
+/* ── 宽屏右侧「将至」未播歌词列（仅视口 ≥ 1200px 且存在后续歌词时显现） ── */
+.ls-upcoming {
+  display: none;
+  position: absolute;
+  right: clamp(36px, 4.8vw, 92px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: clamp(220px, 22vw, 340px);
+  max-height: min(62vh, 520px);
+  padding: 14px 0 14px 24px;
+  box-sizing: border-box;
+  z-index: 5;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ls-upcoming::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--hair) 16%,
+    var(--hair) 84%,
+    transparent 100%
+  );
+}
+
+.ls-upcoming.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.lyric-stage-overlay.is-empty .ls-upcoming,
+.lyric-stage-overlay.is-static .ls-upcoming {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.ls-upcoming-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.ls-upcoming-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink4);
+}
+
+.ls-upcoming-range {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  color: var(--ink4);
+}
+
+.ls-upcoming-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  mask-image: linear-gradient(180deg, #000 0%, #000 74%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 74%, transparent 100%);
+  padding-bottom: 18px;
+}
+
+.ls-up-item {
+  --rank: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 0;
+  cursor: pointer;
+  opacity: max(0.18, calc(0.84 - var(--rank) * 0.12));
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 340ms ease,
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 200ms ease;
+}
+
+.ls-up-item.entering {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0);
+}
+
+.ls-up-item::before {
+  content: '';
+  position: absolute;
+  left: -26.5px;
+  top: 9px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink3);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 220ms ease,
+    transform 220ms ease;
+}
+
+.ls-up-item[data-rank='0']::before,
+.ls-up-item:hover::before {
+  opacity: 0.72;
+  transform: scale(1);
+}
+
+.ls-up-item:hover {
+  opacity: 1 !important;
+  transform: translate3d(-4px, 0, 0);
+}
+
+.ls-up-meta {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink4);
+}
+
+.ls-up-text {
+  font-size: clamp(13px, 1.02vw, 15.5px);
+  font-weight: 500;
+  line-height: 1.44;
+  color: var(--lyric-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  transition: color 200ms ease;
+}
+
+.ls-up-item:hover .ls-up-text {
+  color: var(--lyric-1);
+}
+
+.ls-up-trans {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--lyric-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 1200px) {
+  .ls-upcoming {
+    display: block;
+  }
+
+  .ls-line {
+    left: clamp(56px, 9.5vw, 170px);
+    max-width: min(
+      56vw,
+      860px,
+      calc(100vw - clamp(56px, 9.5vw, 170px) - clamp(220px, 22vw, 340px) - clamp(36px, 4.8vw, 92px) - 150px)
+    );
+  }
+
+  .ls-watermark {
+    left: clamp(24px, 4.8vw, 84px);
+  }
+
+  .ls-intro {
+    padding-left: clamp(56px, 9.5vw, 170px);
+  }
+
+  .ls-intro-upcoming {
+    max-width: min(52vw, 760px);
+  }
+}
+
+/* ── 窄窗口适配 ── */
+@media (max-width: 760px) {
+  .ls-line {
+    left: 28px;
+    width: fit-content;
+    max-width: calc(100vw - 56px);
+  }
+  .ls-watermark {
+    left: 16px;
+  }
+}
+
+/* ── 性能模式降级 ── */
+body.performance-mode .lyric-stage-overlay {
+  transition: none !important;
+}
+
+body.performance-mode .ls-line,
+body.performance-mode .ls-up-item {
+  filter: none !important;
+  transition:
+    transform 200ms ease-out,
+    opacity 160ms ease !important;
+}

@@ -12,7 +12,13 @@ import { escapeHtml, formatTime } from './helpers.js';
 import { appendToOnlinePlaylistQueue, playSingleTrackInQueue, setQueue } from './playlist.js';
 import { playSong } from './playback.js';
 import { openContextMenu } from './playlists.js';
-import { closeAlbums, closeSettings, closeStats, toggleSettings } from './lazy-overlays.js';
+import {
+  closeAlbums,
+  closeLyricStage,
+  closeSettings,
+  closeStats,
+  toggleSettings,
+} from './lazy-overlays.js';
 
 const PLAYLIST_PAGE_SIZE = 200;
 
@@ -106,6 +112,7 @@ export function openOnlineExplore({ forceReload = false } = {}) {
   closeStats();
   closeSettings();
   closeAlbums();
+  closeLyricStage();
   window.dispatchEvent(new Event('dreamisle:online-opened'));
 
   document.body.classList.add('online-open');

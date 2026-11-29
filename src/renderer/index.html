@@ -13,6 +13,7 @@
     <title>Dreamisle</title>
     <link rel="stylesheet" href="./style/tokens.css" />
     <link rel="stylesheet" href="./style/index.css" />
+    <link rel="stylesheet" href="./style/lyric-stage.css" />
   </head>
 
   <body>
@@ -595,6 +596,37 @@
         </div>
       </div>
 
+      <!-- F6 云阶歌词舞台：与专辑墙/在线音源同级，共享 .ambient-bg 环境光场与底部 .player-bar 传输条 -->
+      <div class="lyric-stage-overlay" id="lyricStageOverlay" aria-hidden="true">
+        <div class="ls-browse-pill" id="lsBrowsePill" aria-live="polite"></div>
+
+        <main class="ls-stage">
+          <div class="ls-watermark" id="lsWatermark" aria-hidden="true">01</div>
+          <div class="ls-canvas" id="lsCanvas"></div>
+
+          <aside class="ls-upcoming" id="lsUpcoming" aria-label="Upcoming lyrics">
+            <div class="ls-upcoming-head">
+              <span class="ls-upcoming-label" data-i18n="lyricStage.upcoming">将至</span>
+              <span class="ls-upcoming-range" id="lsUpcomingRange"></span>
+            </div>
+            <div class="ls-upcoming-list" id="lsUpcomingList"></div>
+          </aside>
+
+          <div class="ls-intro" id="lsIntro">
+            <div class="ls-intro-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="ls-intro-upcoming" id="lsIntroUpcoming"></div>
+          </div>
+
+          <div class="ls-empty" id="lsEmpty">
+            <h2 class="ls-empty-title" id="lsEmptyTitle">Dreamisle</h2>
+            <p class="ls-empty-artist" id="lsEmptyArtist">等待音乐中...</p>
+            <p class="ls-empty-note" id="lsEmptyNote" data-i18n="lyrics.noLyrics">暂无歌词信息</p>
+          </div>
+
+          <div class="ls-static-wrap" id="lsStaticWrap"></div>
+        </main>
+      </div>
+
       <!-- 传输条：进度可视化（已播放段是频谱）+ 歌曲信息 + 控制键。高度固定 130px。 -->
       <div class="player-bar">
         <!-- 小窗模式专用：主区那条频谱在小窗里退化成这根细线（同样支持点击/拖拽跳转） -->
@@ -1109,6 +1141,9 @@
             </div>
             <div class="help-row">
               <span class="help-desc" data-i18n="help.miniMode">切换小窗模式</span><kbd>F5</kbd>
+            </div>
+            <div class="help-row">
+              <span class="help-desc" data-i18n="help.lyricStage">云阶歌词</span><kbd>F6</kbd>
             </div>
             <div class="help-row">
               <span class="help-desc" data-i18n="help.fullscreen">切换全屏</span

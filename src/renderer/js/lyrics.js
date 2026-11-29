@@ -176,6 +176,7 @@ export function resetLyrics(song = null) {
   pushDesktopLyrics('');
   setMiniLyrics();
   pushTaskbarLyricsDocument(song, []);
+  window.dispatchEvent(new Event('dreamisle:lyrics-updated'));
 }
 
 // 向主进程推送任务栏歌词文档（fire-and-forget，不阻塞歌词渲染）
@@ -379,6 +380,7 @@ export function renderLyricsToDom() {
   } else {
     lyricsScroll.innerHTML = `<p class="lyric-line placeholder">Dreamisle<br><br>${t('lyrics.noLyrics')}</p>`;
   }
+  window.dispatchEvent(new Event('dreamisle:lyrics-updated'));
 }
 
 // 只读查询指定秒数对应的时轴歌词原文（供进度条悬停/拖动预览气泡使用，不触发滚动与桌面歌词推送）

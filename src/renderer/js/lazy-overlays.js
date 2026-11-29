@@ -154,3 +154,49 @@ export function closeOnlineExplore() {
 export function isOnlineExploreOpen() {
   return onlineMod ? onlineMod.isOnlineExploreOpen() : false;
 }
+
+let lyricStageMod = null;
+let lyricStagePromise = null;
+
+function loadLyricStageModule() {
+  if (lyricStageMod) return Promise.resolve(lyricStageMod);
+  if (!lyricStagePromise) {
+    lyricStagePromise = import('./lyric-stage.js')
+      .then((mod) => {
+        mod.bindLyricStageEvents();
+        lyricStageMod = mod;
+        return mod;
+      })
+      .catch((error) => {
+        lyricStagePromise = null;
+        throw error;
+      });
+  }
+  return lyricStagePromise;
+}
+
+export function openLyricStage() {
+  if (lyricStageMod) return lyricStageMod.openLyricStage();
+  return loadLyricStageModule()
+    .then((mod) => mod.openLyricStage())
+    .catch(() => {});
+}
+
+export function toggleLyricStage() {
+  if (lyricStageMod) return lyricStageMod.toggleLyricStage();
+  return loadLyricStageModule()
+    .then((mod) => mod.toggleLyricStage())
+    .catch(() => {});
+}
+
+export function closeLyricStage() {
+  if (lyricStageMod) lyricStageMod.closeLyricStage();
+}
+
+export function isLyricStageOpen() {
+  return lyricStageMod ? lyricStageMod.isLyricStageOpen() : false;
+}
+
+export function handleLyricStageKeydown(e) {
+  return lyricStageMod ? lyricStageMod.handleLyricStageKeydown(e) : false;
+}

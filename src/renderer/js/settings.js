@@ -72,7 +72,7 @@ import { showSyncToast } from './helpers.js';
 import { applyPlaylistFromMain } from './playlist.js';
 import { syncLibrary } from './library-sync.js';
 import { renderPlaylistsList } from './playlists.js';
-import { closeAlbums, closeOnlineExplore, closeStats } from './lazy-overlays.js';
+import { closeAlbums, closeLyricStage, closeOnlineExplore, closeStats } from './lazy-overlays.js';
 import { closePluginDetail } from './plugin-bridge.js';
 import { applyThemeMode } from './theme.js';
 import { applyPerformanceMode } from './performance.js';
@@ -391,6 +391,7 @@ export async function openSettings() {
   closeAlbums();
   closeOnlineExplore();
   closeStats();
+  closeLyricStage();
   closePluginDetail();
   document.body.classList.add('settings-open');
   settingsOverlay.classList.add('open');

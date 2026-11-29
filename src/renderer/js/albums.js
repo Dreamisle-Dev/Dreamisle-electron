@@ -39,7 +39,12 @@ import {
 import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import { setQueue } from './playlist.js';
 import { playSong, updatePlayButton, saveStateOnChange } from './playback.js';
-import { closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
+import {
+  closeLyricStage,
+  closeOnlineExplore,
+  closeSettings,
+  closeStats,
+} from './lazy-overlays.js';
 
 // 固定 15 槽位卡片池覆盖 ±6 预挂载视窗与翻面保活，全程 0 DOM 建删
 const MOUNT_RADIUS = 6;
@@ -1592,6 +1597,7 @@ export function openAlbums() {
   closeStats();
   closeSettings();
   closeOnlineExplore();
+  closeLyricStage();
   window.dispatchEvent(new Event('dreamisle:albums-opened'));
 
   // 智能默认音源：正在播在线插件歌曲或本地曲库为空且存在已启用音源插件时，直接定位到对应插件专辑墙
