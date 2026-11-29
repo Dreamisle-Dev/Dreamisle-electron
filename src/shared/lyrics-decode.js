@@ -6,10 +6,13 @@
 const CANDIDATE_ENCODINGS = ['gb18030', 'big5', 'shift_jis', 'euc-jp', 'euc-kr', 'windows-1252'];
 const LRC_TIMESTAMP_RE = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g;
 
-// 简体/繁体高频歌词常用字，用于区分真实中文歌词与跨编码碰撞出的生僻字乱码
+// 简体/繁体/日文高频歌词常用汉字（覆盖中/繁/日高频词，避免跨编码碰撞出的生僻字乱码得分过高）
 const COMMON_CJK_CHARS = new Set(
   Array.from(
-    '的一是不了人在有我他她它这這为為着著们們会會说說到要和也就能过過没沒看爱愛想心天你时光年风風雨花月夜梦夢世界歌情感记忆記億手眼泪淚笑哭听聽走来來去回给給让讓把被从從对對里裡中大小多少上下前后前後左右长長好真只都还還又再很最更可已无無生与與个個点點实實谁誰么麼开開关關那什么麼如果因为為所以但还是還是知道觉得覺得以向问問话話声聲海山星云雲雪春秋冬夏花落白黑红紅蓝藍黄黃明暗深浅淺远遠近高低温溫冷热熱痛伤傷孤单單寂寞幸福快乐樂自由永远遠曾经經以后後现在现見见忘离離别別等怕错錯懂念写寫唱'
+    '的一是不了人在有我他她它这這为為着著们們会會说說到要和也就能过過没沒看爱愛想心天你时光年风風雨花月夜梦夢世界歌情感记忆記億手眼泪淚笑哭听聽走来來去回给給让讓把被从從对對里裡中大小多少上下前后前後左右长長好真只都还還又再很最更可已无無生与與个個点點实實谁誰么麼开開关關那什么麼如果因为為所以但还是還是知道觉得覺得以向问問话話声聲海山星云雲雪春秋冬夏花落白黑红紅蓝藍黄黃明暗深浅淺远遠近高低温溫冷热熱痛伤傷孤单單寂寞幸福快乐樂自由永远遠曾经經以后後现在现見见忘离離别別等怕错錯懂念写寫唱' +
+      '私僕俺君貴方彼達皆友恋胸瞳目耳口唇頬顔髪首肩腕指背足跡息血汗香姿影形名前言葉文字物語詩曲詞作編唄奏響鳴音律' +
+      '空光闇朝昼夕暮宵暁季節分秒今昔過去未来瞬間昨毎度回次初終始続止動歩駆飛翔舞踊跳泳沈浮降昇越超届繋結解逢待迎送帰戻消残守護救支包抱掴握触押引閉隠視眺映写描読書知信疑選決変育散枯燃灯照満溢溶混重並連巡廻転揺震創幻希望勇気力翼羽鳥蝶桜木森葉草嵐霧虹太陽川河湖水雫泡炎火灰土砂石岩島道路橋駅街町都市国宇宙地球家屋室窓扉門鍵鏡時計地図絵彩紅蒼碧藍緑金銀紫桃透純無限全部一二三四五六七八九十百千万億半何処' +
+      '優静穏激烈強弱脆広狭短早遅新古若老美麗鮮輝眩煌閃儚切甘苦寂嬉悲痛傷熱冷温本当前普通簡単複雑思議丈夫必要理可能絶対結局末景色電子破荒鈍隙間聞叶追込遊群姫超'
   )
 );
 
@@ -106,18 +109,112 @@ function scoreGb18030Bytes(bytes) {
     }
     if (b0 >= 0xb0 && b0 <= 0xd7 && b1 >= 0xa1 && b1 <= 0xfe) {
       // GB2312 一级常用汉字（覆盖 99%+ 简体歌词）
-      score += 1.8;
-    } else if (b0 >= 0xa1 && b0 <= 0xa3 && b1 >= 0xa1 && b1 <= 0xfe) {
-      // GB2312 全角标点与符号
+      score += 1.4;
+    } else if (b0 >= 0xa1 && b0 <= 0xa5 && b1 >= 0xa1 && b1 <= 0xfe) {
+      // GB2312 全角标点、符号以及 0xA4 平假名 / 0xA5 片假名（不可误归入扩展区扣分）
       score += 1.2;
     } else if (b0 >= 0xd8 && b0 <= 0xf7 && b1 >= 0xa1 && b1 <= 0xfe) {
       // GB2312 二级次常用字
       score += 0.3;
     } else if (b0 >= 0x81 && b0 <= 0xfe && b1 >= 0x40 && b1 <= 0xfe && b1 !== 0x7f) {
-      // GBK 扩展区：略降权以免误吃 Big5 的 0x40..0x7E 尾字节
-      score -= 0.4;
+      // GBK 扩展区（含常见繁体/日文汉字，微调降权以免压过 Big5 一级区）
+      score -= 0.15;
     } else {
       score -= 6;
+    }
+    i += 1;
+  }
+  return score;
+}
+
+function scoreEucJpBytes(bytes) {
+  let score = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) continue;
+    if (b0 === 0x8e) {
+      // 半角片假名（SS2）：常规日文歌词少见，常见于误解码
+      if (i + 1 < bytes.length && bytes[i + 1] >= 0xa1 && bytes[i + 1] <= 0xdf) {
+        score -= 2.5;
+        i += 1;
+      } else {
+        score -= 8;
+      }
+      continue;
+    }
+    if (b0 === 0x8f) {
+      // JIS X 0212 3 字节辅助汉字（SS3）：常规歌词极罕见，GBK 0x8F 开头字节极易误撞此区
+      if (
+        i + 2 < bytes.length &&
+        bytes[i + 1] >= 0xa1 &&
+        bytes[i + 1] <= 0xfe &&
+        bytes[i + 2] >= 0xa1 &&
+        bytes[i + 2] <= 0xfe
+      ) {
+        score -= 4.5;
+        i += 2;
+      } else {
+        score -= 10;
+      }
+      continue;
+    }
+    if (i + 1 >= bytes.length) {
+      score -= 10;
+      break;
+    }
+    const b1 = bytes[i + 1];
+    if (b0 >= 0xa1 && b0 <= 0xa5 && b1 >= 0xa1 && b1 <= 0xfe) {
+      // JIS 符号与平/片假名
+      score += 1.2;
+    } else if (b0 >= 0xb0 && b0 <= 0xcf && b1 >= 0xa1 && b1 <= 0xfe) {
+      // JIS X 0208 第一水准常用汉字
+      score += 1.4;
+    } else if (b0 >= 0xd0 && b0 <= 0xf4 && b1 >= 0xa1 && b1 <= 0xfe) {
+      // JIS X 0208 第二水准汉字
+      score += 0.2;
+    } else {
+      score -= 8;
+    }
+    i += 1;
+  }
+  return score;
+}
+
+function scoreShiftJisBytes(bytes) {
+  let score = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) continue;
+    if (b0 >= 0xa1 && b0 <= 0xdf) {
+      // 单字节半角片假名
+      score -= 2.0;
+      continue;
+    }
+    const validLead = (b0 >= 0x81 && b0 <= 0x9f) || (b0 >= 0xe0 && b0 <= 0xfc);
+    if (!validLead || i + 1 >= bytes.length) {
+      score -= 8;
+      continue;
+    }
+    const b1 = bytes[i + 1];
+    const validTrail = (b1 >= 0x40 && b1 <= 0x7e) || (b1 >= 0x80 && b1 <= 0xfc);
+    if (!validTrail) {
+      score -= 8;
+      continue;
+    }
+    if ((b0 === 0x82 && b1 >= 0x9f && b1 <= 0xf1) || (b0 === 0x83 && b1 >= 0x40 && b1 <= 0x96)) {
+      // Shift_JIS 平假名 / 片假名
+      score += 1.4;
+    } else if (b0 >= 0x88 && b0 <= 0x98) {
+      // JIS 第一水准常用汉字
+      score += 1.4;
+    } else if (b0 === 0x81) {
+      // Shift_JIS 标点与符号
+      score += 1.1;
+    } else if (b0 >= 0x99 && b0 <= 0xea) {
+      // JIS 第二水准汉字
+      score += 0.2;
+    } else {
+      score -= 2.0;
     }
     i += 1;
   }
@@ -141,12 +238,38 @@ function scoreBig5Bytes(bytes) {
     }
     if ((b0 >= 0xa4 && b0 <= 0xc5) || (b0 === 0xc6 && b1 <= 0x7e)) {
       // Big5 一级常用繁体字
-      score += 1.8;
+      score += 1.4;
     } else if (b0 >= 0xa1 && b0 <= 0xa3) {
       score += 1.2;
     } else if (b0 >= 0xc9 && b0 <= 0xf9) {
       // Big5 二级生僻字
-      score -= 0.5;
+      score -= 0.4;
+    } else {
+      score -= 6;
+    }
+    i += 1;
+  }
+  return score;
+}
+
+function scoreEucKrBytes(bytes) {
+  let score = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) continue;
+    if (i + 1 >= bytes.length) {
+      score -= 10;
+      break;
+    }
+    const b1 = bytes[i + 1];
+    if (b0 >= 0xb0 && b0 <= 0xc8 && b1 >= 0xa1 && b1 <= 0xfe) {
+      // KS X 1001 常用韩文音节
+      score += 1.4;
+    } else if (b0 >= 0xa1 && b0 <= 0xac && b1 >= 0xa1 && b1 <= 0xfe) {
+      score += 1.0;
+    } else if (b0 >= 0x81 && b0 <= 0xfe && b1 >= 0x41 && b1 <= 0xfe) {
+      // CP949/UHC 扩展韩文音节
+      score += 0.4;
     } else {
       score -= 6;
     }
@@ -226,20 +349,22 @@ function scoreCandidate(encoding, text, bytes, strictValid) {
       continue;
     }
     if (code === 0xfffd) {
-      score -= 30;
+      score -= 45;
     } else if (code >= 0x80 && code <= 0x9f) {
-      score -= 15;
+      score -= 20;
     } else if (code >= 0x3040 && code <= 0x309f) {
-      // 日文平假名
-      score += encoding === 'shift_jis' || encoding === 'euc-jp' ? 5.5 : 1.0;
+      // 日文平假名：GB18030/GBK 与 EUC-JP 共用 0xA4xx 码位，必须按编码无关方式等权计分，
+      // 交由汉字常用度与解码完整度区分 GBK 日文歌词与真正 EUC-JP 歌词
+      score += 4.5;
     } else if (code >= 0x30a0 && code <= 0x30ff) {
-      // 日文片假名
-      score += encoding === 'shift_jis' || encoding === 'euc-jp' ? 4.5 : 0.8;
+      // 日文片假名（同理编码无关）
+      score += 4.0;
     } else if (code >= 0xac00 && code <= 0xd7a3) {
       // 韩文音节
-      score += encoding === 'euc-kr' ? 5.5 : 0.5;
+      score += 4.5;
     } else if (code >= 0x4e00 && code <= 0x9fff) {
-      score += COMMON_CJK_CHARS.has(text[i]) ? 4.5 : 1.3;
+      // 常用字与冷僻字拉大权重差，防止错码碰撞出的冷僻汉字压过正确编码
+      score += COMMON_CJK_CHARS.has(text[i]) ? 4.5 : 0.4;
     } else if ((code >= 0x3000 && code <= 0x303f) || (code >= 0xff01 && code <= 0xff5e)) {
       score += 2.0;
     } else if (code >= 0xff61 && code <= 0xff9f) {
@@ -249,14 +374,17 @@ function scoreCandidate(encoding, text, bytes, strictValid) {
       score -= 5.0;
     } else if (code >= 0x3400 && code <= 0x4dbf) {
       // 罕见 CJK 扩展 A
-      score -= 0.8;
+      score -= 1.2;
     } else {
-      score -= 0.6;
+      score -= 1.0;
     }
   }
 
   if (encoding === 'gb18030') score += scoreGb18030Bytes(bytes);
+  else if (encoding === 'euc-jp') score += scoreEucJpBytes(bytes);
+  else if (encoding === 'shift_jis') score += scoreShiftJisBytes(bytes);
   else if (encoding === 'big5') score += scoreBig5Bytes(bytes);
+  else if (encoding === 'euc-kr') score += scoreEucKrBytes(bytes);
 
   return score;
 }
