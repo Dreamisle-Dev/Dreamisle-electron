@@ -132,6 +132,8 @@ contextBridge.exposeInMainWorld('dreamApi', {
       );
     },
     registerTracks: (songs) => ipcRenderer.send('plugins:registerTracks', songs),
+    setPrefetchQueue: (currentSongUri, upcomingSongs) =>
+      ipcRenderer.send('plugins:setPrefetchQueue', { currentSongUri, upcomingSongs }),
     emitTrackChange: (track) => ipcRenderer.send('plugins:lifecycleTrackChange', track),
     emitPlaybackState: (payload) => ipcRenderer.send('plugins:lifecyclePlaybackState', payload),
     emitTrackComplete: (payload) => ipcRenderer.send('plugins:lifecycleTrackComplete', payload),

@@ -51,10 +51,12 @@ export function pinShuffleNext(targetIndex) {
   if (state.playMode === 2) {
     shuffleSession.pinNext(state.songs, state.currentIndex, targetIndex);
   }
+  syncAudioPrefetchQueue();
 }
 
 export function syncShuffleOnReorder(from, to) {
   shuffleSession.onQueueReorder(from, to);
+  syncAudioPrefetchQueue();
 }
 
 export function syncShuffleOnMoveToNext(from, to) {
@@ -63,6 +65,7 @@ export function syncShuffleOnMoveToNext(from, to) {
   } else {
     shuffleSession.onQueueReorder(from, to);
   }
+  syncAudioPrefetchQueue();
 }
 
 export function syncShuffleOnInsert(insertAt, { playNext = false } = {}) {
@@ -71,10 +74,50 @@ export function syncShuffleOnInsert(insertAt, { playNext = false } = {}) {
   } else {
     shuffleSession.reset();
   }
+  syncAudioPrefetchQueue();
 }
 
 export function syncShuffleOnRemove(removedIndex) {
   shuffleSession.onQueueRemove(removedIndex);
+  syncAudioPrefetchQueue();
+}
+
+// 同步主进程在线音频预载队列：遵循顺序/随机/单曲循环模式，严格让位于当前播放曲目，弱网切歌零等待
+function getUpcomingOnlineSongs(maxCount = 2) {
+  const len = state.songs.length;
+  const cur = state.currentIndex;
+  if (len <= 1 || cur < 0 || cur >= len) return [];
+  // 单曲循环时当前曲目已完整缓存在磁盘，无需额外预载下一首
+  if (state.playMode === 1) return [];
+
+  let candidates;
+  if (state.playMode === 2) {
+    candidates = shuffleSession
+      .peekNeighbors(state.songs, cur, { nextCount: maxCount, prevCount: 0 })
+      .map((i) => state.songs[i])
+      .filter(Boolean);
+  } else {
+    candidates = [];
+    const seen = new Set([cur]);
+    for (let offset = 1; offset <= maxCount; offset++) {
+      const idx = (cur + offset) % len;
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        if (state.songs[idx]) candidates.push(state.songs[idx]);
+      }
+    }
+  }
+
+  return candidates.filter(
+    (s) => s && (s.source === 'plugin' || (typeof s.path === 'string' && s.path.startsWith('dream-track://')))
+  );
+}
+
+export function syncAudioPrefetchQueue() {
+  if (!window.dreamApi?.plugins?.setPrefetchQueue) return;
+  const current = state.songs[state.currentIndex] || null;
+  const upcoming = getUpcomingOnlineSongs(2);
+  window.dreamApi.plugins.setPrefetchQueue(current?.path || null, upcoming);
 }
 
 // 默认音量 100%；启动恢复播放状态时如果存过音量，会用保存值覆盖
@@ -227,6 +270,7 @@ export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {})
   loadAndRenderLyrics(song, preloadedLyrics);
   window.dispatchEvent(new Event('dreamisle:song-changed'));
   pushTaskbarPlayback(true);
+  syncAudioPrefetchQueue();
   window.dreamApi.plugins?.emitTrackChange(toLifecycleTrack(song));
 }
 
@@ -261,6 +305,7 @@ export function playSong(index, { fromShuffle = false } = {}) {
 
   saveStateOnChange();
   pushTaskbarPlayback(true);
+  syncAudioPrefetchQueue();
   window.dreamApi.plugins?.emitTrackChange(toLifecycleTrack(song));
 }
 
@@ -639,6 +684,7 @@ export function resetToEmptyLibrary() {
   clearTimeout(coverPrefetchTimer);
   coverPrefetchTimer = null;
   shuffleSession.reset();
+  window.dreamApi.plugins?.setPrefetchQueue(null, []);
   audio.pause();
   updatePlayButton(false);
   titleEl.innerText = 'Dreamisle';
@@ -910,6 +956,7 @@ export function bindPlaybackEvents() {
     if (state.songs.length > 1 && state.currentIndex >= 0) {
       scheduleCoverPrefetch(coverRequestToken);
     }
+    syncAudioPrefetchQueue();
     saveStateOnChange();
   });
 

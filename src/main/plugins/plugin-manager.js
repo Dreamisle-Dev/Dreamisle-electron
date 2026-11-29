@@ -79,6 +79,14 @@ let notifyTimer = null;
 let contribNotifyTimer = null;
 let lastNotifiedSummaryJson = '';
 let disposing = false;
+let mediaCacheHooks = { invalidatePlugin: null, dispose: null };
+
+export function registerMediaCacheHooks(hooks = {}) {
+  mediaCacheHooks = {
+    invalidatePlugin: typeof hooks.invalidatePlugin === 'function' ? hooks.invalidatePlugin : null,
+    dispose: typeof hooks.dispose === 'function' ? hooks.dispose : null,
+  };
+}
 
 // 按插件 ID 串行化所有生命周期变更（start / stop / restart / install / uninstall）
 function runPluginLifecycleOp(pluginId, fn) {
@@ -741,11 +749,12 @@ export async function savePluginConfigFromUi(pluginId, incoming) {
 
   setPluginStoredConfig(pluginId, plain);
 
-  // 配置变更可能影响音质/接口地址/代理参数，清理该插件的流缓存
+  // 配置变更可能影响音质/接口地址/代理参数，清理该插件的流缓存与本地音频预载缓存
   const prefix = `${pluginId}:`;
   for (const key of streamCache.keys()) {
     if (key.startsWith(prefix)) streamCache.delete(key);
   }
+  mediaCacheHooks.invalidatePlugin?.(pluginId);
 
   const proc = pluginProcesses.get(pluginId);
   if (proc && proc.status === 'running') {
@@ -854,11 +863,12 @@ async function stopPluginWorkerUnlocked(pluginId) {
     }
   }
   clearPluginContributions(pluginId);
-  // 清理该插件的流缓存
+  // 清理该插件的流缓存与本地音频预载缓存
   const prefix = `${pluginId}:`;
   for (const key of streamCache.keys()) {
     if (key.startsWith(prefix)) streamCache.delete(key);
   }
+  mediaCacheHooks.invalidatePlugin?.(pluginId);
 }
 
 function stopPluginWorker(pluginId) {
@@ -1626,6 +1636,7 @@ export async function disposePlugins() {
     stops.push(stopPluginWorker(pluginId));
   }
   await Promise.allSettled(stops);
+  await mediaCacheHooks.dispose?.().catch?.(() => {});
   pluginContributions.clear();
   streamCache.clear();
   trackSnapshots.clear();

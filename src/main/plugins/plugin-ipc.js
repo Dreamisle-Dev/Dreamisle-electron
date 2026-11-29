@@ -5,6 +5,7 @@ import { serializePluginError } from '../../../packages/dreamisle-plugin-sdk/src
 import { handleMainIpc, onMainIpc } from '../security.js';
 import { readPluginArtworkThumbnail } from '../music-library.js';
 import { getPluginsRootDir } from './installer.js';
+import { setPluginPrefetchQueue } from './media-proxy.js';
 import {
   emitLifecyclePlaybackState,
   emitLifecycleTrackChange,
@@ -155,6 +156,13 @@ export function registerPluginIpc() {
   });
   onMainIpc('plugins:registerTracks', (_e, songs) => {
     registerSongSnapshots(songs);
+  });
+  onMainIpc('plugins:setPrefetchQueue', (_e, payload) => {
+    const upcoming = Array.isArray(payload?.upcomingSongs) ? payload.upcomingSongs : [];
+    if (upcoming.length > 0) {
+      registerSongSnapshots(upcoming);
+    }
+    setPluginPrefetchQueue(payload?.currentSongUri || null, upcoming);
   });
   onMainIpc('plugins:lifecycleTrackChange', (_e, track) => {
     emitLifecycleTrackChange(track);

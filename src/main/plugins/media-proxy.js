@@ -1,14 +1,20 @@
 // 主进程流媒体代理协议 dream-media://audio/<pluginId>/<encodedTrackId>：
-// 透传 Range 请求支持进度条拖动、注入插件自定义防盗链请求头、403/410 过期链接自动刷新一次，
+// 结合 media-cache.js 实现渐进式落盘缓冲、弱网断流自动续传、远端拖动直连透传与下一首后台预载，
 // 并统一附加 CORS 响应头使 Web Audio 实时 FFT 频谱与 10 段均衡器零污染工作。
-import { protocol } from 'electron';
+import { app, protocol } from 'electron';
+import path from 'node:path';
 import { formatTrackUri, parseMediaUrl } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
-import { scopedFetch } from './scoped-fetch.js';
+import {
+  createMediaCacheManager,
+  normalizeAudioContentType,
+  parseByteRange,
+} from './media-cache.js';
 import {
   emitLifecycleTrackError,
   invalidatePluginStream,
   notifyRendererStreamError,
   notifyRendererStreamMeta,
+  registerMediaCacheHooks,
   resolveFallbackPluginStream,
   resolvePluginStream,
 } from './plugin-manager.js';
@@ -32,18 +38,34 @@ function errorStatusForCode(code) {
   return 502;
 }
 
-async function fetchUpstreamStream(stream, permissions, method, rangeHeader, signal) {
-  const headers = { ...(stream.headers || {}) };
-  if (rangeHeader) headers.Range = rangeHeader;
-  return scopedFetch(stream.url, permissions, {
-    method: method === 'HEAD' ? 'HEAD' : 'GET',
-    headers,
-    signal,
-    timeoutMs: 25000,
-  });
+const mediaCache = createMediaCacheManager({
+  getCacheDir: () => path.join(app.getPath('userData'), 'audio-cache'),
+  resolveStream: resolvePluginStream,
+  resolveFallbackStream: resolveFallbackPluginStream,
+  invalidateStream: invalidatePluginStream,
+});
+
+registerMediaCacheHooks({
+  invalidatePlugin: (pluginId) => mediaCache.invalidatePlugin(pluginId),
+  dispose: () => mediaCache.dispose(),
+});
+
+export function setPluginPrefetchQueue(currentSongUri, upcomingSongs) {
+  mediaCache.setPrefetchQueue(currentSongUri, upcomingSongs);
+}
+
+export function invalidatePluginMediaCache(pluginId) {
+  mediaCache.invalidatePlugin(pluginId);
+}
+
+export function disposePluginMediaCache() {
+  return mediaCache.dispose();
 }
 
 export function registerPluginMediaProtocol() {
+  // 异步清理上次异常退出遗留的临时缓存，不阻塞启动主路径
+  mediaCache.cleanupStaleFilesOnStartup().catch(() => {});
+
   protocol.handle('dream-media', async (request) => {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -59,146 +81,86 @@ export function registerPluginMediaProtocol() {
     const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
 
     try {
-      let resolved = await resolvePluginStream(pluginId, trackId, { quality, forceRefresh: false });
-      let upstream = await fetchUpstreamStream(
-        resolved.stream,
-        resolved.permissions,
+      const acquired = await mediaCache.acquirePlaybackEntry({
+        pluginId,
+        trackId,
+        songUri,
+        quality,
         method,
         rangeHeader,
-        request.signal
-      );
-
-      // 直链临期提前失效（403 / 410）：自动失效缓存并重新 resolveStream 一次
-      if ((upstream.status === 403 || upstream.status === 410) && !request.signal?.aborted) {
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-        invalidatePluginStream(pluginId, trackId, quality);
-        resolved = await resolvePluginStream(pluginId, trackId, { quality, forceRefresh: true });
-        upstream = await fetchUpstreamStream(
-          resolved.stream,
-          resolved.permissions,
-          method,
-          rangeHeader,
-          request.signal
-        );
-      }
-
-      if (!upstream.ok && upstream.status !== 206) {
-        const err = {
-          code: upstream.status === 403 ? 'GEO_BLOCKED' : 'NETWORK_ERROR',
-          message: `Upstream audio server responded ${upstream.status}`,
-        };
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-        const rescued = !request.signal?.aborted
-          ? await tryFallbackStream(
-              songUri,
-              pluginId,
-              err.code,
-              quality,
-              method,
-              rangeHeader,
-              request.signal
-            )
-          : null;
-        if (rescued) return rescued;
-        notifyRendererStreamError(songUri, err);
-        emitLifecycleTrackError(songUri, err);
-        return new Response(null, { status: upstream.status, headers: CORS_HEADERS });
-      }
-
-      const outHeaders = new Headers(CORS_HEADERS);
-      outHeaders.set(
-        'Content-Type',
-        upstream.headers.get('content-type') || resolved.stream.mimeType || 'audio/mpeg'
-      );
-      outHeaders.set('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
-      const contentLength = upstream.headers.get('content-length');
-      if (contentLength) outHeaders.set('Content-Length', contentLength);
-      const contentRange = upstream.headers.get('content-range');
-      if (contentRange) outHeaders.set('Content-Range', contentRange);
-
-      if (method !== 'HEAD') {
-        notifyRendererStreamMeta(songUri, resolved.stream);
-      }
-
-      return new Response(method === 'HEAD' ? null : upstream.body, {
-        status: upstream.status,
-        headers: outHeaders,
+        signal: request.signal,
       });
+
+      if (acquired.mode === 'passthrough') {
+        const { resolved, upstream } = acquired;
+        const outHeaders = new Headers(CORS_HEADERS);
+        outHeaders.set(
+          'Content-Type',
+          normalizeAudioContentType(upstream.headers.get('content-type'), resolved.stream.mimeType)
+        );
+        outHeaders.set('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+        const contentLength = upstream.headers.get('content-length');
+        if (contentLength) outHeaders.set('Content-Length', contentLength);
+        const contentRange = upstream.headers.get('content-range');
+        if (contentRange) outHeaders.set('Content-Range', contentRange);
+
+        if (method !== 'HEAD') {
+          notifyRendererStreamMeta(songUri, resolved.stream);
+        }
+
+        if (method === 'HEAD') {
+          try {
+            upstream.body?.cancel?.();
+          } catch {}
+        }
+
+        return new Response(method === 'HEAD' ? null : upstream.body, {
+          status: upstream.status,
+          headers: outHeaders,
+        });
+      }
+
+      const { entry } = acquired;
+      const range = parseByteRange(rangeHeader, entry.totalLength);
+      if (!range || range.invalid) {
+        const errHeaders = new Headers(CORS_HEADERS);
+        if (entry.totalLength) {
+          errHeaders.set('Content-Range', `bytes */${entry.totalLength}`);
+        }
+        return new Response(null, { status: 416, headers: errHeaders });
+      }
+
+      const { start, end, isRange } = range;
+      const chunkLen = end - start + 1;
+      const outHeaders = new Headers(CORS_HEADERS);
+      outHeaders.set('Content-Type', entry.contentType || entry.stream?.mimeType || 'audio/mpeg');
+      outHeaders.set('Accept-Ranges', 'bytes');
+      outHeaders.set('Content-Length', String(chunkLen));
+      if (isRange) {
+        outHeaders.set('Content-Range', `bytes ${start}-${end}/${entry.totalLength}`);
+      }
+
+      if (method !== 'HEAD' && entry.stream) {
+        notifyRendererStreamMeta(songUri, entry.stream);
+      }
+
+      return new Response(
+        method === 'HEAD' ? null : mediaCache.createEntryRangeBody(entry, start, end, request.signal),
+        {
+          status: isRange ? 206 : 200,
+          headers: outHeaders,
+        }
+      );
     } catch (err) {
       if (request.signal?.aborted) {
         return new Response(null, { status: 499, headers: CORS_HEADERS });
       }
-      const rescued = await tryFallbackStream(
-        songUri,
-        pluginId,
-        err?.code || 'INTERNAL_ERROR',
-        quality,
-        method,
-        rangeHeader,
-        request.signal
-      );
-      if (rescued) return rescued;
       notifyRendererStreamError(songUri, err);
       emitLifecycleTrackError(songUri, err);
       return new Response(err?.message || 'Plugin stream failed', {
-        status: errorStatusForCode(err?.code),
+        status: err?.status && err.status >= 400 && err.status < 600 ? err.status : errorStatusForCode(err?.code),
         headers: CORS_HEADERS,
       });
     }
   });
-}
-
-async function tryFallbackStream(
-  songUri,
-  failedPluginId,
-  errorCode,
-  quality,
-  method,
-  rangeHeader,
-  signal
-) {
-  try {
-    const fallback = await resolveFallbackPluginStream(songUri, {
-      failedPluginId,
-      errorCode,
-      quality,
-    });
-    if (!fallback?.stream?.url) return null;
-    const upstream = await fetchUpstreamStream(
-      fallback.stream,
-      fallback.permissions,
-      method,
-      rangeHeader,
-      signal
-    );
-    if (!upstream.ok && upstream.status !== 206) {
-      try {
-        upstream.body?.cancel?.();
-      } catch {}
-      return null;
-    }
-    const outHeaders = new Headers(CORS_HEADERS);
-    outHeaders.set(
-      'Content-Type',
-      upstream.headers.get('content-type') || fallback.stream.mimeType || 'audio/mpeg'
-    );
-    outHeaders.set('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
-    const contentLength = upstream.headers.get('content-length');
-    if (contentLength) outHeaders.set('Content-Length', contentLength);
-    const contentRange = upstream.headers.get('content-range');
-    if (contentRange) outHeaders.set('Content-Range', contentRange);
-    if (method !== 'HEAD') {
-      notifyRendererStreamMeta(songUri, fallback.stream);
-    }
-    return new Response(method === 'HEAD' ? null : upstream.body, {
-      status: upstream.status,
-      headers: outHeaders,
-    });
-  } catch {
-    return null;
-  }
 }
