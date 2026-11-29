@@ -326,8 +326,9 @@ body.bar-hidden .lyrics-container {
 .lyrics-scroll {
   height: 100%;
   box-sizing: border-box;
-  /* 左右留出与容器相同的 20px，让首字/末字的光晕有地方可以散开 */
-  padding: 0 20px;
+  /* 上下留出超过 12% 渐隐遮罩的安全留白，避免首行和末行被边缘遮罩淡出裁切；
+     左右留出与容器相同的 20px，让首字/末字的光晕有地方可以散开 */
+  padding: clamp(72px, 16vh, 240px) 20px;
   display: flex;
   flex-direction: column;
   /* safe center：内容溢出时退回 start。普通 center 会让溢出的 flex 列两端都够不着，
