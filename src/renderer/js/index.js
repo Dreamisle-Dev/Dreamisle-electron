@@ -474,6 +474,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   applyThemeMode(settings.themeMode || 'system');
   // 性能模式尽早挂上：body 类在 initVisualizer 之前就位，首次播放不会先跑几帧频谱
   applyPerformanceMode(settings.performanceMode === true);
+  document.body.classList.toggle('hide-vinyl-hole', settings.vinylHole === false);
   setLang(settings.language);
   applyLang();
   // barArtist 由播放状态驱动，不能再挂 data-i18n；空库文案在这里补

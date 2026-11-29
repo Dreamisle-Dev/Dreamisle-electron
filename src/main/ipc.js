@@ -16,6 +16,8 @@ import {
   setThemeMode,
   getPerformanceMode,
   setPerformanceMode,
+  getVinylHole,
+  setVinylHole,
   getEqualizer,
   setEqualizer,
   getTaskbarLyricsStyle,
@@ -143,6 +145,7 @@ async function buildSettingsSnapshot({ checkFolders = true } = {}) {
     menubarLyricsEnabled: getMenubarLyricsSetting(),
     themeMode: getThemeMode(),
     performanceMode: getPerformanceMode(),
+    vinylHole: getVinylHole(),
     equalizer: getEqualizer(),
     taskbarLyricsStyle: getTaskbarLyricsStyle(),
     musicFolders: folders,
@@ -424,6 +427,10 @@ export function registerIpcHandlers() {
     const next = setPerformanceMode(enabled);
     refreshLyricsStyle();
     return next;
+  });
+
+  handleMainIpc('settings:setVinylHole', (event, enabled) => {
+    return setVinylHole(enabled);
   });
 
   handleMainIpc('settings:setLanguage', (event, lang) => {

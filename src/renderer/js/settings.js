@@ -25,6 +25,7 @@ import {
   btnResetStyle,
   desktopLyricsClickThroughSwitch,
   desktopLyricsLinesSeg,
+  vinylHoleSwitch,
   performanceModeSwitch,
   fontSelectWrap,
   fontSelectBtn,
@@ -460,6 +461,12 @@ export async function refreshSettingsUi() {
   }
 
   syncThemeSeg(settings.themeMode);
+  const showVinylHole = settings.vinylHole !== false;
+  if (vinylHoleSwitch) {
+    vinylHoleSwitch.classList.toggle('active', showVinylHole);
+    vinylHoleSwitch.setAttribute('aria-checked', String(showVinylHole));
+  }
+  document.body.classList.toggle('hide-vinyl-hole', !showVinylHole);
   performanceModeSwitch.classList.toggle('active', settings.performanceMode === true);
   performanceModeSwitch.setAttribute('aria-checked', String(settings.performanceMode === true));
   // 均衡器状态在渲染进程里（state.equalizer 是唯一真源，主进程只负责存），
@@ -777,6 +784,17 @@ export function bindSettingsEvents() {
     syncDesktopLyricsPreview();
     window.dreamApi.setDesktopLyricsClickThrough(next).catch(() => {});
   });
+
+  if (vinylHoleSwitch) {
+    vinylHoleSwitch.addEventListener('click', () => {
+      const next = !vinylHoleSwitch.classList.contains('active');
+      vinylHoleSwitch.classList.toggle('active', next);
+      vinylHoleSwitch.setAttribute('aria-checked', String(next));
+      document.body.classList.toggle('hide-vinyl-hole', !next);
+      setSettingsStage('vinyl');
+      window.dreamApi.setVinylHole(next).catch(() => {});
+    });
+  }
 
   performanceModeSwitch.addEventListener('click', () => {
     const next = !performanceModeSwitch.classList.contains('active');

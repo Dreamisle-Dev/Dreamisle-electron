@@ -73,6 +73,7 @@ export const desktopLyricsClickThroughSwitch = document.getElementById(
   'desktopLyricsClickThroughSwitch'
 );
 export const desktopLyricsLinesSeg = document.getElementById('desktopLyricsLinesSeg');
+export const vinylHoleSwitch = document.getElementById('vinylHoleSwitch');
 export const performanceModeSwitch = document.getElementById('performanceModeSwitch');
 export const fontSelectWrap = document.getElementById('fontSelectWrap');
 export const fontSelectBtn = document.getElementById('fontSelectBtn');

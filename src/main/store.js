@@ -133,6 +133,17 @@ export function setPerformanceMode(enabled) {
   return !!enabled;
 }
 
+// 黑胶中心孔：默认显示，关闭后隐藏主唱片圆心孔洞。
+export function getVinylHole() {
+  return store.get('settings.vinylHole') !== false;
+}
+
+export function setVinylHole(enabled) {
+  const next = enabled !== false;
+  store.set('settings.vinylHole', next);
+  return next;
+}
+
 export function getLyricsStyle() {
   return normalizeLyricsStyle(store.get('settings.lyricsStyle'));
 }

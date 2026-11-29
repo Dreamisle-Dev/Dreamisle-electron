@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('dreamApi', {
   setLyricsTranslation: (visible) => ipcRenderer.invoke('settings:setLyricsTranslation', visible),
   setThemeMode: (mode) => ipcRenderer.invoke('settings:setThemeMode', mode),
   setPerformanceMode: (enabled) => ipcRenderer.invoke('settings:setPerformanceMode', enabled),
+  setVinylHole: (enabled) => ipcRenderer.invoke('settings:setVinylHole', enabled),
   addFolder: () => ipcRenderer.invoke('folders:add'),
   removeFolder: (folderPath) => ipcRenderer.invoke('folders:remove', folderPath),
 

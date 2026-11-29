@@ -291,6 +291,10 @@ body {
   background: #0c0912;
 }
 
+body.hide-vinyl-hole .disc-hole {
+  display: none;
+}
+
 /* 歌词区：绝对定位在窗口左侧（不再占右半屏），px 全是设计单位。
    高度用 bottom 锚定而不是固定值 —— 传输条 130px 固定、不随 --u 缩放，而设计稿里的 852
    是按条高也缩放算的，用 bottom 避开这个基准冲突。 */
