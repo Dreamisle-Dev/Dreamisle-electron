@@ -260,6 +260,12 @@ export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {})
     window.dreamApi.plugins?.registerTracks([song]);
   }
   setAudioSource(song.url);
+  updateProgressStyle(0);
+  if (currentTimeEl) currentTimeEl.innerText = formatTime(0);
+  if (totalTimeEl) {
+    totalTimeEl.innerText =
+      Number.isFinite(song.duration) && song.duration > 0 ? formatTime(song.duration) : formatTime(0);
+  }
 
   setTrackInfo(song);
   setMediaMetadata(song); // 封面等 updateCoverAndColor 拿到后再补
@@ -289,7 +295,16 @@ export function playSong(index, { fromShuffle = false } = {}) {
   setBufferingState(isOnline);
 
   setAudioSource(song.url);
-  audio.play().catch(() => {});
+  updateProgressStyle(0);
+  if (currentTimeEl) currentTimeEl.innerText = formatTime(0);
+  if (totalTimeEl) {
+    totalTimeEl.innerText =
+      Number.isFinite(song.duration) && song.duration > 0 ? formatTime(song.duration) : formatTime(0);
+  }
+  audio.play().catch(() => {
+    setBufferingState(false);
+    updatePlayButton(false);
+  });
 
   setTrackInfo(song);
   setMediaMetadata(song); // 封面等 updateCoverAndColor 拿到后再补
@@ -648,9 +663,12 @@ function registerMediaSessionHandlers() {
 
   on('play', () => {
     if (audio.paused) {
-      if (state.currentIndex === -1 && state.songs.length) playSong(0);
-      else audio.play();
-      updatePlayButton(true);
+      if (state.songs.length === 0) return;
+      if (state.currentIndex === -1) playSong(0);
+      else {
+        updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
+      }
     }
   });
   on('pause', () => {
@@ -686,6 +704,11 @@ export function resetToEmptyLibrary() {
   shuffleSession.reset();
   window.dreamApi.plugins?.setPrefetchQueue(null, []);
   audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  updateProgressStyle(0);
+  if (currentTimeEl) currentTimeEl.innerText = formatTime(0);
+  if (totalTimeEl) totalTimeEl.innerText = formatTime(0);
   updatePlayButton(false);
   titleEl.innerText = 'Dreamisle';
   artistEl.innerText = t('app.waitingForMusic');
@@ -976,9 +999,15 @@ export function bindPlaybackEvents() {
 
   btnPlay.addEventListener('click', () => {
     if (audio.paused) {
-      if (state.currentIndex === -1 && state.songs.length) playSong(0);
-      else audio.play();
-      updatePlayButton(true);
+      if (state.songs.length === 0) return;
+      if (state.currentIndex === -1) playSong(0);
+      else {
+        updatePlayButton(true);
+        audio.play().catch(() => {
+          setBufferingState(false);
+          updatePlayButton(false);
+        });
+      }
     } else {
       audio.pause();
       updatePlayButton(false);
@@ -993,11 +1022,13 @@ export function bindPlaybackEvents() {
   // 系统媒体控制：按钮回调 + 播放状态同步 + 插件播放生命周期事件派发
   registerMediaSessionHandlers();
   audio.addEventListener('play', () => {
+    updatePlayButton(true);
     setPlaybackState(true);
     emitPluginPlaybackState();
   });
   audio.addEventListener('playing', () => {
     setBufferingState(false);
+    updatePlayButton(true);
   });
   audio.addEventListener('canplay', () => {
     setBufferingState(false);
@@ -1009,11 +1040,13 @@ export function bindPlaybackEvents() {
   });
   audio.addEventListener('pause', () => {
     setBufferingState(false);
+    updatePlayButton(false);
     setPlaybackState(false);
     emitPluginPlaybackState();
   });
   audio.addEventListener('error', () => {
     setBufferingState(false);
+    updatePlayButton(false);
     const current = state.songs[state.currentIndex];
     if (current && typeof current.path === 'string' && !current.path.startsWith('dream-track://')) {
       window.dreamApi.plugins?.emitTrackError({

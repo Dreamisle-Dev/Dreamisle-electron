@@ -851,9 +851,16 @@ export function bindPlaylistEvents() {
   // 定位当前播放歌曲
   if (btnLocateCurrent) btnLocateCurrent.onclick = () => locateCurrentSong();
 
-  // 切歌/空库复位时同步定位按钮显隐；插件列表就绪后刷新队列来源徽标
+  // 切歌/空库复位时同步定位按钮显隐；插件列表就绪或切语言后刷新队列计数与来源徽标
   window.addEventListener('dreamisle:song-changed', syncQueueControls);
   window.addEventListener('dreamisle:plugins-changed', () => {
+    state.vsStartIndex = -1;
+    updateVirtualList();
+  });
+  window.addEventListener('dreamisle:language-changed', () => {
+    if (playlistCountEl) {
+      playlistCountEl.innerText = t('playlist.count', { n: state.filteredSongs.length });
+    }
     state.vsStartIndex = -1;
     updateVirtualList();
   });

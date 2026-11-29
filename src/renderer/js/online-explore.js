@@ -12,7 +12,7 @@ import { escapeHtml, formatTime } from './helpers.js';
 import { appendToOnlinePlaylistQueue, playSingleTrackInQueue, setQueue } from './playlist.js';
 import { playSong } from './playback.js';
 import { openContextMenu } from './playlists.js';
-import { closeAlbums, toggleSettings } from './lazy-overlays.js';
+import { closeAlbums, closeSettings, closeStats, toggleSettings } from './lazy-overlays.js';
 
 const PLAYLIST_PAGE_SIZE = 200;
 
@@ -102,9 +102,9 @@ export function openOnlineExplore({ forceReload = false } = {}) {
   if (!overlay || state.isMiniMode) return;
   if (playlistDrawer) playlistDrawer.classList.remove('open');
   if (playlistsDrawer) playlistsDrawer.classList.remove('open');
-  if (statsOverlay) statsOverlay.classList.remove('open', 'playing');
   if (helpOverlayEl) helpOverlayEl.classList.remove('open');
-  if (settingsOverlay) settingsOverlay.classList.remove('open');
+  closeStats();
+  closeSettings();
   closeAlbums();
   window.dispatchEvent(new Event('dreamisle:online-opened'));
 
@@ -213,6 +213,7 @@ function renderModeTabs() {
 }
 
 function renderStatusBox(message, { showSettingsBtn = false } = {}) {
+  hasLoadedView = false;
   const contentEl = getEl('onlineContent');
   const loadMoreBtn = getEl('btnOnlineLoadMore');
   if (loadMoreBtn) loadMoreBtn.hidden = true;
@@ -825,6 +826,25 @@ export function bindOnlineExploreEvents() {
       if (isOnlineExploreOpen()) syncSourcesAndLoad();
     } else if (isOnlineExploreOpen()) {
       renderSourcePills(sources);
+    }
+  });
+  window.addEventListener('dreamisle:plugin-data-changed', (e) => {
+    const changedId = e?.detail?.pluginId;
+    if (!changedId || changedId === loadedPluginId || changedId === activePluginId) {
+      hasLoadedView = false;
+      loadedPluginId = null;
+      if (isOnlineExploreOpen() && (!changedId || changedId === activePluginId)) {
+        if (detailView) {
+          openMediaDetail(detailView.kind, {
+            id: detailView.id,
+            title: detailView.title,
+            artist: detailView.subtitle,
+            creator: detailView.subtitle,
+          });
+        } else {
+          loadActiveView({ append: false });
+        }
+      }
     }
   });
   window.addEventListener('dreamisle:language-changed', () => {

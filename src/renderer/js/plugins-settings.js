@@ -15,6 +15,10 @@ let activeQrSession = null;
 // 记录上一次渲染的插件摘要，避免状态从 starting->running 过程中对子面板产生循环 IPC 反馈
 let lastPluginStatusById = new Map();
 
+function notifyPluginDataChanged(pluginId) {
+  window.dispatchEvent(new CustomEvent('dreamisle:plugin-data-changed', { detail: { pluginId } }));
+}
+
 function getEl(id) {
   return document.getElementById(id);
 }
@@ -443,6 +447,7 @@ async function renderConfigSubpanel(plugin, container) {
         showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
       } else {
         showSyncToast(t('plugins.configSaved'));
+        notifyPluginDataChanged(plugin.id);
         await renderConfigSubpanel(plugin, container);
       }
     } finally {
@@ -489,6 +494,7 @@ async function renderAuthSubpanel(plugin, container) {
       const res = await window.dreamApi.plugins.authLogout(plugin.id);
       if (res?.ok) {
         showSyncToast(t('plugins.authLogoutSuccess'));
+        notifyPluginDataChanged(plugin.id);
         await renderAuthSubpanel(plugin, container);
       } else {
         showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
@@ -570,6 +576,7 @@ async function renderAuthSubpanel(plugin, container) {
         } else if (status === 'confirmed') {
           stopQrPolling();
           showSyncToast(t('plugins.authLoginSuccess'));
+          notifyPluginDataChanged(plugin.id);
           await renderAuthSubpanel(plugin, container);
         }
       };
@@ -627,6 +634,7 @@ async function renderAuthSubpanel(plugin, container) {
         const res = await window.dreamApi.plugins.authFormSubmit(plugin.id, values);
         if (res?.ok && res.data?.loggedIn) {
           showSyncToast(t('plugins.authLoginSuccess'));
+          notifyPluginDataChanged(plugin.id);
           await renderAuthSubpanel(plugin, container);
         } else {
           showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));

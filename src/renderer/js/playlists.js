@@ -1,6 +1,7 @@
 import { t } from '../../shared/i18n.js';
 import { state } from './state.js';
 import {
+  audio,
   playlistsDrawer,
   playlistDrawer,
   playlistsListView,
@@ -29,7 +30,7 @@ import { escapeHtml, showToast } from './helpers.js';
 import { buildFolderTree } from '../../shared/folder.js';
 import { groupSongsByAlbum } from '../../shared/albums.js';
 import { addSongToQueueEnd, moveSongToNext, removeSongFromQueue, setQueue } from './playlist.js';
-import { playSong } from './playback.js';
+import { initSongInfo, playSong } from './playback.js';
 import {
   openAlbums,
   closeAlbums,
@@ -101,7 +102,10 @@ export function renderPlaylistsList({ force = false } = {}) {
     <span class="playlists-card-name">${escapeHtml(t('playlists.allSongs'))}</span>
     <span class="playlists-card-count">${t('playlist.count', { n: state.librarySongs.length })}</span>`;
   allSongs.onclick = () => {
+    const playingPath = state.songs[state.currentIndex]?.path;
+    const keepPlaying = state.librarySongs.some((song) => song.path === playingPath);
     setQueue(state.librarySongs, { type: 'library' });
+    if (!keepPlaying && state.librarySongs.length > 0) playSong(0);
     closeAlbums();
     closeOnlineExplore();
     renderPlaylistsList();
@@ -325,9 +329,18 @@ export function renderPlaylistsList({ force = false } = {}) {
     fragment.appendChild(headerLi);
 
     if (!isCollapsed) {
+      const isPluginQueueActive =
+        state.activeQueue.type === 'online-playlist' &&
+        state.activeQueue.pluginId === sec.pluginId;
+      const hasDirectIdMatch =
+        isPluginQueueActive &&
+        (sec.items || []).some((it) => it && it.id === state.activeQueue.id);
       for (const item of sec.items || []) {
+        const isItemActive =
+          isPluginQueueActive &&
+          (state.activeQueue.id === item.id || (!hasDirectIdMatch && Boolean(item.active)));
         const li = document.createElement('li');
-        li.className = `playlists-card plugin-drawer-card${item.active ? ' active' : ''}`;
+        li.className = `playlists-card plugin-drawer-card${isItemActive ? ' active' : ''}`;
         li.dataset.pluginId = sec.pluginId;
         li.dataset.sectionId = sec.id;
         li.dataset.itemId = item.id;
@@ -687,7 +700,14 @@ async function removeSongFromDetail(path) {
   const idx = state.playlists.findIndex((p) => p.id === pl.id);
   if (idx >= 0) state.playlists[idx] = playlist;
   if (state.activeQueue.type === 'playlist' && state.activeQueue.id === pl.id) {
+    const playingPath = state.songs[state.currentIndex]?.path;
+    const wasPlaying = !audio.paused;
+    const stillExists = playlist.songs.some((s) => s.path === playingPath);
     setQueue(playlist.songs, state.activeQueue);
+    if (!stillExists && playlist.songs.length > 0) {
+      if (wasPlaying) playSong(0);
+      else initSongInfo(0);
+    }
   }
   renderDetailSongs();
 }
@@ -744,9 +764,16 @@ async function confirmDeletePlaylist(id) {
   const { ok } = await window.dreamApi.playlists.delete(id);
   if (!ok) return;
   state.playlists = state.playlists.filter((p) => p.id !== id);
-  // 当前队列来自被删歌单:切回曲库
+  // 当前队列来自被删歌单:切回曲库；若当前曲目不在本地曲库（如在线歌），同步切换曲目避免界面与音频错位
   if (state.activeQueue.type === 'playlist' && state.activeQueue.id === id) {
+    const playingPath = state.songs[state.currentIndex]?.path;
+    const wasPlaying = !audio.paused;
+    const stillExists = state.librarySongs.some((s) => s.path === playingPath);
     setQueue(state.librarySongs, { type: 'library' });
+    if (!stillExists && state.librarySongs.length > 0) {
+      if (wasPlaying) playSong(0);
+      else initSongInfo(0);
+    }
   }
   if (state.playlistsView === 'detail' && state.detailPlaylistId === id) {
     closePlaylistDetail();
@@ -1039,12 +1066,16 @@ export function bindPlaylistsEvents() {
       closeContextMenu();
   });
 
-  // 队列在外部变更（如从专辑墙点播）且抽屉正开着时，实时同步高亮状态
+  // 队列/曲目在外部变更且抽屉正开着时，实时同步列表卡片与详情行高亮状态
   window.addEventListener('dreamisle:queue-changed', () => {
-    if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();
+    if (!playlistsDrawer.classList.contains('open')) return;
+    renderPlaylistsList();
+    if (state.playlistsView === 'detail') renderDetailSongs();
   });
   window.addEventListener('dreamisle:song-changed', () => {
-    if (state.playlistsView === 'detail') renderDetailSongs();
+    if (playlistsDrawer.classList.contains('open') && state.playlistsView === 'detail') {
+      renderDetailSongs();
+    }
   });
   window.addEventListener('dreamisle:plugins-changed', () => {
     if (playlistsDrawer.classList.contains('open')) renderPlaylistsList();

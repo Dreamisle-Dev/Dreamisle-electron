@@ -10,6 +10,7 @@ import {
   playSong,
   resetShuffle,
   saveStateOnChange,
+  syncAudioPrefetchQueue,
   syncShuffleCurrent,
   updatePlayButton,
 } from './playback.js';
@@ -73,6 +74,7 @@ function applyPlayModeIndex(modeIndex) {
   if (modeIndex === 2 && state.songs.length > 0 && state.currentIndex >= 0) {
     syncShuffleCurrent(state.currentIndex);
   }
+  syncAudioPrefetchQueue();
   saveStateOnChange();
 }
 

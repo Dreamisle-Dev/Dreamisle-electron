@@ -30,7 +30,7 @@ import { resolveSongMeta } from '../../shared/song-metadata.js';
 import { escapeHtml } from './helpers.js';
 import { playSingleTrackInQueue } from './playlist.js';
 import { playSong } from './playback.js';
-import { closeAlbums } from './lazy-overlays.js';
+import { closeAlbums, closeOnlineExplore, closeSettings } from './lazy-overlays.js';
 
 const TIER_LABELS = { hires: 'Hi-Res', sq: 'SQ', hq: 'HQ', other: 'Other' };
 const CHART_LIMIT = 20;
@@ -47,10 +47,12 @@ export function openStats() {
   clearTimeout(closeCleanupTimer);
   closeCleanupTimer = null;
   statsOverlay.classList.add('open');
-  // 互斥:打开统计面板时收起两个抽屉与专辑墙
+  // 互斥:打开统计面板时收起两个抽屉及其他浮层
   playlistDrawer.classList.remove('open');
   playlistsDrawer.classList.remove('open');
   closeAlbums();
+  closeOnlineExplore();
+  closeSettings();
   syncVinylSpin();
   refreshStats();
 }
@@ -72,9 +74,19 @@ export function toggleStats() {
   else openStats();
 }
 
-// 歌曲切换时(playSong / initSongInfo)由 playback.js 调用,保持左栏信息同步
+// 歌曲切换时(playSong / initSongInfo)由 playback.js 调用,保持左栏信息与右栏排行高亮同步
 export function onSongChanged() {
-  if (isStatsOpen()) refreshLiveCard();
+  if (!isStatsOpen()) return;
+  refreshLiveCard();
+  syncChartPlayingHighlight();
+}
+
+function syncChartPlayingHighlight() {
+  if (!statsChartList) return;
+  const currentPath = state.songs[state.currentIndex]?.path || null;
+  statsChartList.querySelectorAll('.stats-chart-item').forEach((item) => {
+    item.classList.toggle('playing', Boolean(currentPath && item.dataset.path === currentPath));
+  });
 }
 
 // 封面就绪时由 playback.js 调用,更新唱片贴纸；面板关闭时清掉旧 blob URL 引用
@@ -126,6 +138,13 @@ export function bindStatsEvents() {
   });
   window.addEventListener('dreamisle:cover-ready', (e) => onCoverReady(e.detail));
   window.addEventListener('dreamisle:albums-opened', closeStats);
+  window.addEventListener('dreamisle:online-opened', closeStats);
+  window.addEventListener('dreamisle:language-changed', () => {
+    if (isStatsOpen()) {
+      refreshLiveCard();
+      renderChart(statsData);
+    }
+  });
 }
 
 async function refreshStats() {

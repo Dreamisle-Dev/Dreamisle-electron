@@ -39,6 +39,7 @@ import {
 import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import { setQueue } from './playlist.js';
 import { playSong, updatePlayButton, saveStateOnChange } from './playback.js';
+import { closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 
 // 固定 15 槽位卡片池覆盖 ±6 预挂载视窗与翻面保活，全程 0 DOM 建删
 const MOUNT_RADIUS = 6;
@@ -702,8 +703,10 @@ function handlePrimaryAlbumAction() {
   if (isAlbumQueueActive(album)) {
     if (audio.paused) {
       if (state.currentIndex === -1 && state.songs.length > 0) playSong(0);
-      else audio.play();
-      updatePlayButton(true);
+      else if (state.songs.length > 0) {
+        updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
+      }
     } else {
       audio.pause();
       updatePlayButton(false);
@@ -1585,9 +1588,10 @@ export function openAlbums() {
   openGeneration++;
   playlistDrawer.classList.remove('open');
   playlistsDrawer.classList.remove('open');
-  if (statsOverlay) statsOverlay.classList.remove('open', 'playing');
   if (helpOverlayEl) helpOverlayEl.classList.remove('open');
-  if (settingsOverlay) settingsOverlay.classList.remove('open');
+  closeStats();
+  closeSettings();
+  closeOnlineExplore();
   window.dispatchEvent(new Event('dreamisle:albums-opened'));
 
   // 智能默认音源：正在播在线插件歌曲或本地曲库为空且存在已启用音源插件时，直接定位到对应插件专辑墙
@@ -1918,6 +1922,24 @@ export function bindAlbumsEvents() {
     const prevSource = activeSource;
     syncSourceTabs();
     if (activeSource !== prevSource || activeSource !== 'local') {
+      const currentKey = filteredAlbums[activeIdx]?.key || null;
+      rebuildAlbums({ preferKey: currentKey, forceRemote: true });
+    }
+  });
+
+  window.addEventListener('dreamisle:plugin-data-changed', (e) => {
+    const changedId = e?.detail?.pluginId;
+    if (!changedId) {
+      pluginBrowseAlbumsCache.clear();
+      pluginAlbumTracksCache.clear();
+    } else {
+      pluginBrowseAlbumsCache.delete(changedId);
+      const prefix = `plugin:${changedId}:album:`;
+      for (const key of [...pluginAlbumTracksCache.keys()]) {
+        if (key.startsWith(prefix)) pluginAlbumTracksCache.delete(key);
+      }
+    }
+    if (isAlbumsOpen() && activeSource !== 'local' && (!changedId || activeSource === changedId)) {
       const currentKey = filteredAlbums[activeIdx]?.key || null;
       rebuildAlbums({ preferKey: currentKey, forceRemote: true });
     }

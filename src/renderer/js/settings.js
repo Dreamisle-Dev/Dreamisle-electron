@@ -72,7 +72,8 @@ import { showSyncToast } from './helpers.js';
 import { applyPlaylistFromMain } from './playlist.js';
 import { syncLibrary } from './library-sync.js';
 import { renderPlaylistsList } from './playlists.js';
-import { closeAlbums, closeOnlineExplore } from './lazy-overlays.js';
+import { closeAlbums, closeOnlineExplore, closeStats } from './lazy-overlays.js';
+import { closePluginDetail } from './plugin-bridge.js';
 import { applyThemeMode } from './theme.js';
 import { applyPerformanceMode } from './performance.js';
 import { renderEqPresets, syncEqUi } from './equalizer.js';
@@ -389,6 +390,8 @@ export async function openSettings() {
   if (playlistsDrawer) playlistsDrawer.classList.remove('open');
   closeAlbums();
   closeOnlineExplore();
+  closeStats();
+  closePluginDetail();
   document.body.classList.add('settings-open');
   settingsOverlay.classList.add('open');
   restoreSettingsPanel();

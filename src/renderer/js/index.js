@@ -96,9 +96,12 @@ function setupIpcListeners() {
   window.dreamApi.onWindowVisibilityChanged((isVisible) => {});
   window.dreamApi.onTrayPlayPause(() => {
     if (audio.paused) {
-      if (state.currentIndex === -1 && state.songs.length) playSong(0);
-      else audio.play();
-      updatePlayButton(true);
+      if (state.songs.length === 0) return;
+      if (state.currentIndex === -1) playSong(0);
+      else {
+        updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
+      }
     } else {
       audio.pause();
       updatePlayButton(false);
@@ -515,8 +518,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
       if (savedState.currentTime > 0) audio.currentTime = savedState.currentTime;
       if (savedState.isPlaying) {
-        audio.play();
         updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
       }
     } else if (state.songs.length > 0) {
       initSongInfo(0);
