@@ -1,4 +1,4 @@
-// F6 云阶歌词舞台（与 Dreamisle 主界面共享环境光场、底部传输条与原生翻译开关）
+// F6 沉浸歌词舞台（支持「云阶 / 占星钟」双排版，共享主界面 .ambient-bg 与底部 .player-bar）
 // 通过 lazy-overlays.js 按需懒加载，冷启动零开销；关闭后立即停帧并释放节点。
 
 import { t } from '../../shared/i18n.js';
@@ -20,16 +20,94 @@ import {
 import universalLyricParser from '../../shared/universal-lyric-parser.js';
 import { renderWordSpans, updateWordSpansProgress } from '../../shared/lyric-word-dom.js';
 
-const WINDOW_RADIUS = 3;
+const STORAGE_MODE_KEY = 'dreamisle.lyricStage.mode';
+const MODES = ['ladder', 'clock'];
+const LADDER_RADIUS = 3;
+const CLOCK_RADIUS = 4;
 const UPCOMING_OFFSET_START = 3;
 const UPCOMING_COUNT = 6;
 const BROWSE_RESET_MS = 3500;
 const LINE_GAP_ACTIVE = 34;
 const LINE_GAP_NORMAL = 22;
+const CLOCK_GAP_ACTIVE = 24;
+const CLOCK_GAP_NORMAL = 16;
+const CLOCK_SPRING_OMEGA = 5.4; // 临界阻尼弹簧固有角频率：约 0.75s 自然收束、零过冲
+const CLOCK_ARC_CIRCUMFERENCE = 2 * Math.PI * 196;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function computeScale(offset) {
-  if (offset === 0) return 1.03;
-  return Math.max(0.62, 1 - Math.abs(offset) * 0.13);
+// 黄道十二宫极细单线几何路径（-6..6 视口坐标，绝不回落为系统彩色 Emoji）
+const ZODIAC_PATHS = [
+  'M-4.6,-2 C-4.6,-5.2 -1.4,-5.2 0,-1 C1.4,-5.2 4.6,-5.2 4.6,-2 M0,-1 L0,5.2',
+  'M-4.2,-5.2 C-2.6,-2.4 2.6,-2.4 4.2,-5.2 M0,-2.4 A3.2,3.2 0 1,0 0,4.2 A3.2,3.2 0 1,0 0,-2.4',
+  'M-4.6,-4.2 Q0,-2.6 4.6,-4.2 M-4.6,4.2 Q0,2.6 4.6,4.2 M-2,-3.5 L-2,3.5 M2,-3.5 L2,3.5',
+  'M-3.8,-1.4 A1.9,1.9 0 1,0 -3.8,-1.39 M-3.8,-3.3 C0,-4.2 3.5,-2.8 4.6,-0.4 M3.8,1.4 A1.9,1.9 0 1,0 3.8,1.41 M3.8,3.3 C0,4.2 -3.5,2.8 -4.6,0.4',
+  'M-3.3,2.3 A1.9,1.9 0 1,0 -3.3,2.29 M-1.5,1.6 C-1.5,-2.8 0,-4.6 2.2,-4.2 C4.2,-3.8 3.9,-0.5 2.6,1.5 C1.7,3 2.3,4.6 4.4,4.2',
+  'M-4.6,-3.8 L-3.2,-3.8 L-3.2,2.8 M-3.2,-1.8 C-1.8,-4.2 -0.4,-3.8 -0.4,-0.8 L-0.4,2.8 M-0.4,-1.8 C1,-4.2 2.4,-3.8 2.4,-0.8 L2.4,4.5 M2.4,-0.8 C4.2,-2.2 4.9,0.5 2.4,2.3 L4.6,4.6',
+  'M-4.6,3.8 L4.6,3.8 M-4.6,1.1 L-2,1.1 A2.4,2.4 0 1,1 2,1.1 L4.6,1.1',
+  'M-4.6,-3.8 L-3.2,-3.8 L-3.2,2.8 M-3.2,-1.8 C-1.8,-4.2 -0.4,-3.8 -0.4,-0.8 L-0.4,2.8 M-0.4,-1.8 C1,-4.2 2.4,-3.8 2.4,-0.8 L2.4,3 C2.4,4.3 4,4.2 4.7,2.8 M3.4,2.4 L4.7,2.8 L4.3,4.2',
+  'M-4.2,4.2 L4.2,-4.2 M0.6,-4.2 L4.2,-4.2 L4.2,-0.6 M-2.2,-0.4 L1.4,3.2',
+  'M-4.6,-3.8 L-3.2,-3.8 L-2,2.6 L0,-3.2 C1.1,-3.2 1.7,-1.4 1.7,1.4 C1.7,3.8 4.2,4.2 4.5,2 C4.7,0.4 2.8,0.2 2,1.7 C1.5,3.2 0.5,4.6 -0.9,4.8',
+  'M-4.6,-1.4 L-2.6,-3.5 L-0.5,-1.4 L1.5,-3.5 L3.5,-1.4 L4.8,-2.7 M-4.6,2.3 L-2.6,0.2 L-0.5,2.3 L1.5,0.2 L3.5,2.3 L4.8,1',
+  'M-3.9,-4.5 C-1.3,-1.8 -1.3,1.8 -3.9,4.5 M3.9,-4.5 C1.3,-1.8 1.3,1.8 3.9,4.5 M-4.5,0 L4.5,0',
+];
+
+const ROMAN_HOURS = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+
+// 星座微星与连线坐标（随偏心星盘缓缓旋动）
+const ASTRO_STARS = [
+  { x: -64, y: -74, r: 1.5, four: true, dur: 3.7, delay: 0.2 },
+  { x: 58, y: -88, r: 1.1 },
+  { x: 92, y: -26, r: 1.4, four: true, dur: 4.9, delay: 1.1 },
+  { x: 74, y: 42, r: 1.0 },
+  { x: 18, y: 74, r: 1.3, four: true, dur: 4.3, delay: 2.3 },
+  { x: -52, y: 58, r: 1.5, four: true, dur: 5.3, delay: 0.7 },
+  { x: -94, y: 12, r: 1.0 },
+  { x: -34, y: -112, r: 1.2 },
+  { x: 26, y: -116, r: 1.4, four: true, dur: 3.9, delay: 1.8 },
+  { x: 84, y: -64, r: 1.0 },
+];
+
+const CONSTELLATION_CHAINS = [
+  [0, 7, 8, 1, 9, 2],
+  [2, 3, 4, 5, 6],
+];
+
+// 最外圈漂浮星尘与微芒
+const OUTER_MOTES = [
+  { deg: 12, r: 228, size: 3.4, four: true, dur: 5.4, delay: 0.2 },
+  { deg: 44, r: 236, size: 1.5, dur: 4.6, delay: 1.1 },
+  { deg: 76, r: 226, size: 2.8, four: true, dur: 6.2, delay: 2.0 },
+  { deg: 112, r: 238, size: 1.4, dur: 5.0, delay: 0.6 },
+  { deg: 146, r: 229, size: 3.2, four: true, dur: 5.8, delay: 2.7 },
+  { deg: 182, r: 234, size: 1.5, dur: 4.4, delay: 1.4 },
+  { deg: 218, r: 227, size: 2.9, four: true, dur: 6.4, delay: 0.9 },
+  { deg: 254, r: 239, size: 1.4, dur: 4.8, delay: 2.2 },
+  { deg: 288, r: 225, size: 3.6, four: true, dur: 5.2, delay: 1.6 },
+  { deg: 322, r: 235, size: 1.6, dur: 6.0, delay: 0.4 },
+  { deg: 348, r: 230, size: 2.6, four: true, dur: 4.9, delay: 2.9 },
+];
+
+function loadSavedMode() {
+  try {
+    const saved = localStorage.getItem(STORAGE_MODE_KEY);
+    if (saved && MODES.includes(saved)) return saved;
+  } catch (e) {}
+  return 'ladder';
+}
+
+function saveMode(mode) {
+  try {
+    localStorage.setItem(STORAGE_MODE_KEY, mode);
+  } catch (e) {}
+}
+
+function computeScale(offset, mode = currentMode) {
+  const abs = Math.abs(offset);
+  if (mode === 'clock') {
+    return Math.max(0.62, 1.02 - abs * 0.105);
+  }
+  if (abs === 0) return 1.03;
+  return Math.max(0.62, 1 - abs * 0.13);
 }
 
 // 估算字符视觉宽度（中文按 2、拉丁按 1），超长句自动降一档字号避免折成三四行
@@ -44,6 +122,20 @@ function isLongLineText(text) {
 
 let overlayEl = null;
 let watermarkEl = null;
+let clockDialEl = null;
+let astroMotesEl = null;
+let astroHaloEl = null;
+let astroZodiacEl = null;
+let astroSealEl = null;
+let astroReteEl = null;
+let astroMoonsEl = null;
+let astroStarsEl = null;
+let astroPlanetAEl = null;
+let astroPlanetBEl = null;
+let astroSunHandEl = null;
+let astroMoonHandEl = null;
+let clockArcEl = null;
+let clockSecHandEl = null;
 let canvasEl = null;
 let upcomingEl = null;
 let upcomingRangeEl = null;
@@ -55,8 +147,12 @@ let emptyArtistEl = null;
 let emptyNoteEl = null;
 let staticWrapEl = null;
 let browsePillEl = null;
+let modeSwitchEl = null;
+let modeTabs = [];
 
 let eventsBound = false;
+let astrolabeBuilt = false;
+let currentMode = loadSavedMode();
 let rafId = 0;
 let closeCleanupTimer = null;
 let browseResetTimer = null;
@@ -69,8 +165,17 @@ let lastWindowCenter = -9999;
 let lastLiveIndex = -9999;
 let lastUpcomingStart = -9999;
 
+// 占星钟模式连续弹簧状态（每帧驱动丝滑无级滚动，彻底消除跳变）
+let clockWheelPos = -1;
+let clockWheelVel = 0;
+let clockLastFrameMs = 0;
+let clockInitialized = false;
+let cachedClockPivotPx = 330;
+
 /** @type {Map<number, { el: HTMLElement, textEl: HTMLElement, transEl: HTMLElement | null, metaEl: HTMLElement, wordSpans: HTMLElement[], words: any[] | null }>} */
 const lineNodes = new Map();
+/** @type {Map<number, { inkW: number, rawH: number }>} */
+const lineMetrics = new Map();
 /** @type {Map<number, HTMLElement>} */
 const upcomingNodes = new Map();
 
@@ -78,12 +183,247 @@ function isPerformanceMode() {
   return document.body.classList.contains('performance-mode');
 }
 
-function formatLineTime(ms) {
-  if (!Number.isFinite(ms) || ms < 0) return '';
-  const total = Math.floor(ms / 1000);
+function formatTimeSec(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
   const mins = Math.floor(total / 60);
   const secs = total % 60;
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+function formatLineTime(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  return formatTimeSec(ms / 1000);
+}
+
+function createFourStarPath(cx, cy, outerR, innerR) {
+  return `M${(cx).toFixed(2)},${(cy - outerR).toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy - innerR).toFixed(2)} L${(cx + outerR).toFixed(2)},${(cy).toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${(cx).toFixed(2)},${(cy + outerR).toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${(cx - outerR).toFixed(2)},${(cy).toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy - innerR).toFixed(2)} Z`;
+}
+
+// 渲染单个精雕月相徽记（phase: 0新月 .. 4满月 .. 7残月）
+function createMoonPhaseGroup(cx, cy, r, phase) {
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('transform', `translate(${cx.toFixed(2)}, ${cy.toFixed(2)})`);
+
+  const rim = document.createElementNS(SVG_NS, 'circle');
+  rim.setAttribute('class', 'ls-astro-moon-rim');
+  rim.setAttribute('cx', '0');
+  rim.setAttribute('cy', '0');
+  rim.setAttribute('r', String(r));
+  g.appendChild(rim);
+
+  if (phase === 0) return g;
+
+  if (phase === 4) {
+    const full = document.createElementNS(SVG_NS, 'circle');
+    full.setAttribute('class', 'ls-astro-moon-lit');
+    full.setAttribute('cx', '0');
+    full.setAttribute('cy', '0');
+    full.setAttribute('r', String(r - 0.5));
+    g.appendChild(full);
+    return g;
+  }
+
+  const lit = document.createElementNS(SVG_NS, 'path');
+  lit.setAttribute('class', 'ls-astro-moon-lit');
+  const rr = r - 0.4;
+  // 右半亮（盈月 1,2,3）或左半亮（亏月 5,6,7）
+  let d = '';
+  if (phase === 1) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,1 0,${rr} A${(rr * 0.55).toFixed(2)},${rr} 0 0,0 0,${-rr} Z`;
+  } else if (phase === 2) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,1 0,${rr} Z`;
+  } else if (phase === 3) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,1 0,${rr} A${(rr * 0.52).toFixed(2)},${rr} 0 0,1 0,${-rr} Z`;
+  } else if (phase === 5) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,0 0,${rr} A${(rr * 0.52).toFixed(2)},${rr} 0 0,0 0,${-rr} Z`;
+  } else if (phase === 6) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,0 0,${rr} Z`;
+  } else if (phase === 7) {
+    d = `M0,${-rr} A${rr},${rr} 0 0,0 0,${rr} A${(rr * 0.55).toFixed(2)},${rr} 0 0,1 0,${-rr} Z`;
+  }
+  lit.setAttribute('d', d);
+  g.appendChild(lit);
+  return g;
+}
+
+function buildAstrolabeDial() {
+  if (astrolabeBuilt || !astroZodiacEl) return;
+  astrolabeBuilt = true;
+
+  // 1. 外缘星环符印（24 细芒 + 12 交替星月微徽）
+  if (astroHaloEl) {
+    const haloFrag = document.createDocumentFragment();
+    for (let i = 0; i < 24; i++) {
+      const deg = i * 15;
+      const rad = ((deg - 90) * Math.PI) / 180;
+      const ray = document.createElementNS(SVG_NS, 'line');
+      ray.setAttribute('class', 'ls-astro-halo-ray');
+      ray.setAttribute('x1', (Math.cos(rad) * 206).toFixed(2));
+      ray.setAttribute('y1', (Math.sin(rad) * 206).toFixed(2));
+      ray.setAttribute('x2', (Math.cos(rad) * 214).toFixed(2));
+      ray.setAttribute('y2', (Math.sin(rad) * 214).toFixed(2));
+      haloFrag.appendChild(ray);
+
+      if (i % 2 === 0) {
+        const sx = Math.cos(rad) * 214;
+        const sy = Math.sin(rad) * 214;
+        const sigil = document.createElementNS(SVG_NS, 'path');
+        sigil.setAttribute('class', 'ls-astro-halo-sigil');
+        sigil.setAttribute('d', createFourStarPath(sx, sy, 3.2, 0.9));
+        haloFrag.appendChild(sigil);
+      }
+    }
+    astroHaloEl.appendChild(haloFrag);
+  }
+
+  // 2. 黄道十二宫外环（72 刻度 + 12 宫尖拱花窗 + 十二宫矢量徽记 + 罗马数字章环）
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < 72; i++) {
+    const isHouse = i % 6 === 0;
+    const rad = ((i * 5 - 90) * Math.PI) / 180;
+    const rOuter = 196;
+    const rInner = isHouse ? 166 : 191;
+    const line = document.createElementNS(SVG_NS, 'line');
+    line.setAttribute('class', isHouse ? 'ls-astro-house-sep' : 'ls-astro-tick');
+    line.setAttribute('x1', (Math.cos(rad) * rInner).toFixed(2));
+    line.setAttribute('y1', (Math.sin(rad) * rInner).toFixed(2));
+    line.setAttribute('x2', (Math.cos(rad) * rOuter).toFixed(2));
+    line.setAttribute('y2', (Math.sin(rad) * rOuter).toFixed(2));
+    frag.appendChild(line);
+  }
+
+  for (let i = 0; i < 12; i++) {
+    const startRad = ((i * 30 - 90) * Math.PI) / 180;
+    const endRad = (((i + 1) * 30 - 90) * Math.PI) / 180;
+    const midDeg = i * 30 + 15;
+    const midRad = ((midDeg - 90) * Math.PI) / 180;
+
+    // 宫位内缘哥特星穹尖拱弧线
+    const arch = document.createElementNS(SVG_NS, 'path');
+    arch.setAttribute('class', 'ls-astro-arch');
+    const ax1 = Math.cos(startRad) * 166;
+    const ay1 = Math.sin(startRad) * 166;
+    const ax2 = Math.cos(endRad) * 166;
+    const ay2 = Math.sin(endRad) * 166;
+    const cx = Math.cos(midRad) * 173;
+    const cy = Math.sin(midRad) * 173;
+    arch.setAttribute(
+      'd',
+      `M${ax1.toFixed(2)},${ay1.toFixed(2)} Q${cx.toFixed(2)},${cy.toFixed(2)} ${ax2.toFixed(2)},${ay2.toFixed(2)}`
+    );
+    frag.appendChild(arch);
+
+    const gx = Math.cos(midRad) * 181.5;
+    const gy = Math.sin(midRad) * 181.5;
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('transform', `translate(${gx.toFixed(2)}, ${gy.toFixed(2)}) rotate(${midDeg})`);
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('class', 'ls-astro-glyph');
+    path.setAttribute('d', ZODIAC_PATHS[i]);
+    g.appendChild(path);
+    frag.appendChild(g);
+
+    const hrDeg = i * 30;
+    const hrRad = ((hrDeg - 90) * Math.PI) / 180;
+    const rx = Math.cos(hrRad) * 154;
+    const ry = Math.sin(hrRad) * 154;
+    const text = document.createElementNS(SVG_NS, 'text');
+    text.setAttribute('class', 'ls-astro-roman');
+    text.setAttribute('x', rx.toFixed(2));
+    text.setAttribute('y', ry.toFixed(2));
+    text.setAttribute('transform', `rotate(${hrDeg}, ${rx.toFixed(2)}, ${ry.toFixed(2)})`);
+    text.textContent = ROMAN_HOURS[i];
+    frag.appendChild(text);
+  }
+  astroZodiacEl.replaceChildren(frag);
+
+  // 3. 六芒星阵六顶点星钻微徽
+  if (astroSealEl) {
+    const gemFrag = document.createDocumentFragment();
+    for (let i = 0; i < 6; i++) {
+      const rad = ((i * 60 - 90) * Math.PI) / 180;
+      const vx = Math.cos(rad) * 136;
+      const vy = Math.sin(rad) * 136;
+      const gem = document.createElementNS(SVG_NS, 'path');
+      gem.setAttribute('class', 'ls-astro-seal-gem');
+      gem.setAttribute('d', createFourStarPath(vx, vy, 3.8, 1.1));
+      gemFrag.appendChild(gem);
+    }
+    astroSealEl.appendChild(gemFrag);
+  }
+
+  // 4. 偏心黄道环上的八相月轮（新月 → 盈月 → 满月 → 残月）
+  if (astroMoonsEl) {
+    const moonFrag = document.createDocumentFragment();
+    for (let phase = 0; phase < 8; phase++) {
+      const rad = ((phase * 45 - 90) * Math.PI) / 180;
+      const mx = Math.cos(rad) * 102;
+      const my = -18 + Math.sin(rad) * 102;
+      moonFrag.appendChild(createMoonPhaseGroup(mx, my, 4.4, phase));
+    }
+    astroMoonsEl.replaceChildren(moonFrag);
+  }
+
+  // 5. 星座连线与闪烁星芒
+  if (astroStarsEl) {
+    const starFrag = document.createDocumentFragment();
+    for (const chain of CONSTELLATION_CHAINS) {
+      const pts = chain.map((idx) => `${ASTRO_STARS[idx].x},${ASTRO_STARS[idx].y}`).join(' ');
+      const poly = document.createElementNS(SVG_NS, 'polyline');
+      poly.setAttribute('class', 'ls-astro-constellation');
+      poly.setAttribute('points', pts);
+      starFrag.appendChild(poly);
+    }
+    for (const s of ASTRO_STARS) {
+      if (s.four) {
+        const star = document.createElementNS(SVG_NS, 'path');
+        star.setAttribute('class', 'ls-astro-star-four');
+        star.setAttribute('d', createFourStarPath(s.x, s.y, s.r * 2.8, s.r * 0.72));
+        if (s.dur) star.style.setProperty('--tw-dur', `${s.dur}s`);
+        if (s.delay) star.style.setProperty('--tw-delay', `${s.delay}s`);
+        starFrag.appendChild(star);
+      } else {
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('class', 'ls-astro-star-dot');
+        dot.setAttribute('cx', String(s.x));
+        dot.setAttribute('cy', String(s.y));
+        dot.setAttribute('r', String(s.r));
+        starFrag.appendChild(dot);
+      }
+    }
+    astroStarsEl.replaceChildren(starFrag);
+  }
+
+  // 6. 最外圈漂浮星尘微粒
+  if (astroMotesEl) {
+    const moteFrag = document.createDocumentFragment();
+    for (const m of OUTER_MOTES) {
+      const rad = ((m.deg - 90) * Math.PI) / 180;
+      const x = Math.cos(rad) * m.r;
+      const y = Math.sin(rad) * m.r;
+      let el;
+      if (m.four) {
+        el = document.createElementNS(SVG_NS, 'path');
+        el.setAttribute('d', createFourStarPath(x, y, m.size, m.size * 0.28));
+      } else {
+        el = document.createElementNS(SVG_NS, 'circle');
+        el.setAttribute('cx', x.toFixed(2));
+        el.setAttribute('cy', y.toFixed(2));
+        el.setAttribute('r', String(m.size));
+      }
+      el.setAttribute('class', 'ls-astro-mote');
+      el.style.setProperty('--m-dur', `${m.dur}s`);
+      el.style.setProperty('--m-delay', `${m.delay}s`);
+      moteFrag.appendChild(el);
+    }
+    astroMotesEl.replaceChildren(moteFrag);
+  }
+
+  if (clockArcEl) {
+    clockArcEl.style.strokeDasharray = `${CLOCK_ARC_CIRCUMFERENCE.toFixed(2)}`;
+    clockArcEl.style.strokeDashoffset = `${CLOCK_ARC_CIRCUMFERENCE.toFixed(2)}`;
+  }
 }
 
 function cacheElements() {
@@ -92,6 +432,20 @@ function cacheElements() {
   if (!overlayEl) return false;
 
   watermarkEl = document.getElementById('lsWatermark');
+  clockDialEl = document.getElementById('lsClockDial');
+  astroMotesEl = document.getElementById('lsAstroMotes');
+  astroHaloEl = document.getElementById('lsAstroHalo');
+  astroZodiacEl = document.getElementById('lsAstroZodiac');
+  astroSealEl = document.getElementById('lsAstroSeal');
+  astroReteEl = document.getElementById('lsAstroRete');
+  astroMoonsEl = document.getElementById('lsAstroMoons');
+  astroStarsEl = document.getElementById('lsAstroStars');
+  astroPlanetAEl = document.getElementById('lsAstroPlanetA');
+  astroPlanetBEl = document.getElementById('lsAstroPlanetB');
+  astroSunHandEl = document.getElementById('lsAstroSunHand');
+  astroMoonHandEl = document.getElementById('lsAstroMoonHand');
+  clockArcEl = document.getElementById('lsClockArc');
+  clockSecHandEl = document.getElementById('lsClockSecHand');
   canvasEl = document.getElementById('lsCanvas');
   upcomingEl = document.getElementById('lsUpcoming');
   upcomingRangeEl = document.getElementById('lsUpcomingRange');
@@ -103,7 +457,10 @@ function cacheElements() {
   emptyNoteEl = document.getElementById('lsEmptyNote');
   staticWrapEl = document.getElementById('lsStaticWrap');
   browsePillEl = document.getElementById('lsBrowsePill');
+  modeSwitchEl = document.getElementById('lsModeSwitch');
+  modeTabs = modeSwitchEl ? Array.from(modeSwitchEl.querySelectorAll('.ls-mode-tab')) : [];
 
+  buildAstrolabeDial();
   return true;
 }
 
@@ -111,8 +468,41 @@ export function isLyricStageOpen() {
   return Boolean(overlayEl && overlayEl.classList.contains('open'));
 }
 
+function applyModeUi(mode) {
+  if (overlayEl) overlayEl.dataset.mode = mode;
+  modeTabs.forEach((btn) => {
+    const active = btn.dataset.mode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function setMode(mode) {
+  if (!MODES.includes(mode) || mode === currentMode) return;
+  currentMode = mode;
+  saveMode(mode);
+  applyModeUi(mode);
+
+  lineMetrics.clear();
+  clockInitialized = false;
+  clockWheelVel = 0;
+
+  if (isLyricStageOpen()) {
+    refreshClockPivot();
+    const timeSec = Number(audio.currentTime) || 0;
+    if (mode === 'clock') {
+      updateClockModeFrame(timeSec * 1000, performance.now(), { immediate: true });
+      updateAstrolabeHands(timeSec, { force: true });
+    } else {
+      lastWindowCenter = -9999;
+      updateLadderWindow(timeSec * 1000, { immediate: true });
+    }
+  }
+}
+
 function clearLinePool() {
   lineNodes.clear();
+  lineMetrics.clear();
   upcomingNodes.clear();
   if (canvasEl) canvasEl.replaceChildren();
   if (upcomingListEl) upcomingListEl.replaceChildren();
@@ -120,6 +510,9 @@ function clearLinePool() {
   lastWindowCenter = -9999;
   lastLiveIndex = -9999;
   lastUpcomingStart = -9999;
+  clockInitialized = false;
+  clockWheelPos = -1;
+  clockWheelVel = 0;
 }
 
 function syncSongMeta() {
@@ -131,15 +524,73 @@ function syncSongMeta() {
   if (emptyArtistEl) emptyArtistEl.textContent = artist;
 }
 
-function updateWatermark(lineIndex) {
-  if (!watermarkEl) return;
+function updateWatermarkAndIndex(lineIndex) {
   const lines = state.currentLyrics || [];
   const hasLine =
     lines.length > 0 && !lines[0]?.isStatic && lineIndex >= 0 && lineIndex < lines.length;
 
-  watermarkEl.classList.toggle('visible', hasLine);
-  if (hasLine) {
-    watermarkEl.textContent = String(lineIndex + 1).padStart(2, '0');
+  if (watermarkEl) {
+    watermarkEl.classList.toggle('visible', hasLine);
+    if (hasLine) watermarkEl.textContent = String(lineIndex + 1).padStart(2, '0');
+  }
+}
+
+function updateAstrolabeHands(timeSec, { force = false } = {}) {
+  if (currentMode !== 'clock' && !force) return;
+
+  const now = new Date();
+  const hours = now.getHours();
+  const minutes = now.getMinutes();
+  const seconds = now.getSeconds();
+  const ms = now.getMilliseconds();
+
+  const smoothSec = isPerformanceMode() ? seconds : seconds + ms / 1000;
+  const minuteAngle = (minutes + smoothSec / 60) * 6;
+  const hourAngle = ((hours % 12) + minutes / 60 + smoothSec / 3600) * 30;
+  const secAngle = smoothSec * 6;
+
+  if (astroSunHandEl) {
+    astroSunHandEl.setAttribute('transform', `rotate(${hourAngle.toFixed(2)})`);
+  }
+  if (astroMoonHandEl) {
+    astroMoonHandEl.setAttribute('transform', `rotate(${minuteAngle.toFixed(2)})`);
+  }
+  if (clockSecHandEl) {
+    clockSecHandEl.setAttribute('transform', `rotate(${secAngle.toFixed(2)})`);
+  }
+
+  // 五重星环和谐联动旋转（性能模式下停用自由漂移，仅保留歌词与指针角度）
+  const perf = isPerformanceMode();
+  const tNow = perf ? 0 : performance.now();
+  const wheelAngle = clockWheelPos >= 0 ? -(clockWheelPos * 6) : 0;
+
+  if (astroHaloEl) {
+    astroHaloEl.setAttribute('transform', `rotate(${((tNow * 0.0022) % 360).toFixed(2)})`);
+  }
+  if (astroZodiacEl) {
+    astroZodiacEl.setAttribute('transform', `rotate(${wheelAngle.toFixed(2)})`);
+  }
+  if (astroSealEl) {
+    const sealDeg = -((tNow * 0.0042) % 360) - (clockWheelPos >= 0 ? clockWheelPos * 1.6 : 0);
+    astroSealEl.setAttribute('transform', `rotate(${sealDeg.toFixed(2)})`);
+  }
+  if (astroReteEl) {
+    const reteAngle = (clockWheelPos >= 0 ? clockWheelPos * 2.5 : 0) + ((tNow * 0.003) % 360);
+    astroReteEl.setAttribute('transform', `rotate(${reteAngle.toFixed(2)})`);
+  }
+  if (astroPlanetAEl) {
+    astroPlanetAEl.setAttribute('transform', `rotate(${((35 + tNow * 0.0085) % 360).toFixed(2)})`);
+  }
+  if (astroPlanetBEl) {
+    astroPlanetBEl.setAttribute('transform', `rotate(${((140 - tNow * 0.014) % 360).toFixed(2)})`);
+  }
+
+  // 曲目播放进度外弧
+  const dur = Number(audio.duration);
+  const ratio = Number.isFinite(dur) && dur > 0 ? Math.min(1, Math.max(0, timeSec / dur)) : 0;
+  if (clockArcEl) {
+    const offset = CLOCK_ARC_CIRCUMFERENCE * (1 - ratio);
+    clockArcEl.style.strokeDashoffset = `${offset.toFixed(2)}`;
   }
 }
 
@@ -192,7 +643,7 @@ function syncLyricsSource() {
             ? loadingText
             : t('lyrics.noLyrics');
     }
-    updateWatermark(-1);
+    updateWatermarkAndIndex(-1);
     return;
   }
 
@@ -201,13 +652,19 @@ function syncLyricsSource() {
     overlayEl.classList.add('is-static');
     if (introEl) introEl.classList.remove('visible');
     buildStaticLyrics(lines);
-    updateWatermark(-1);
+    updateWatermarkAndIndex(-1);
     return;
   }
 
   overlayEl.classList.remove('is-empty', 'is-static');
   if (staticWrapEl) staticWrapEl.replaceChildren();
-  updateStageWindow((Number(audio.currentTime) || 0) * 1000, { immediate: true });
+  const timeMs = (Number(audio.currentTime) || 0) * 1000;
+  if (currentMode === 'clock') {
+    refreshClockPivot();
+    updateClockModeFrame(timeMs, performance.now(), { immediate: true });
+  } else {
+    updateLadderWindow(timeMs, { immediate: true });
+  }
 }
 
 function createLineNode(index, line, initialOffset) {
@@ -264,7 +721,9 @@ function createLineNode(index, line, initialOffset) {
         audio.play().catch(() => {});
         updatePlayButton(true);
       }
-      updateStageWindow(audio.currentTime * 1000);
+      const timeMs = audio.currentTime * 1000;
+      if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
+      else updateLadderWindow(timeMs);
     }
   });
 
@@ -275,10 +734,251 @@ function createLineNode(index, line, initialOffset) {
   return { el, textEl, transEl, metaEl, wordSpans, words };
 }
 
-function applyNodeLayout(node, offset, yPx, isActive) {
+// 测量并缓存单行无旋转时的可见墨迹宽度与高度（只在首次挂载或 resize 时执行，绝不打断已挂载行的动画）
+function ensureLineMetrics(index, node) {
+  const cached = lineMetrics.get(index);
+  if (cached) return cached;
+
+  const { el, textEl } = node;
+  const prevTransform = el.style.transform;
+  const prevTransition = el.style.transition;
+  el.style.transition = 'none';
+  el.style.transform = 'none';
+
+  let inkW = 0;
+  if (textEl && textEl.offsetWidth > 0) {
+    const elRect = textEl.getBoundingClientRect();
+    if (elRect.width > 0) {
+      const range = document.createRange();
+      range.selectNodeContents(textEl);
+      let maxRight = elRect.left;
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0.5 && rect.right > maxRight) {
+          maxRight = rect.right;
+        }
+      }
+      inkW = Math.ceil(maxRight - elRect.left);
+    }
+  }
+
+  if (inkW > 0) {
+    el.style.setProperty('--ink-w', `${inkW}px`);
+  } else {
+    el.style.removeProperty('--ink-w');
+  }
+
+  const rawH = el.offsetHeight || 72;
+
+  el.style.transform = prevTransform;
+  el.style.transition = prevTransition;
+
+  const metrics = { inkW, rawH };
+  lineMetrics.set(index, metrics);
+  return metrics;
+}
+
+function refreshClockPivot() {
+  if (!clockDialEl) return;
+  const dialCenterX = parseFloat(getComputedStyle(clockDialEl).left);
+  const sample = lineNodes.values().next().value;
+  if (sample) {
+    const lineLeft = parseFloat(getComputedStyle(sample.el).left);
+    if (Number.isFinite(lineLeft) && Number.isFinite(dialCenterX) && lineLeft - dialCenterX > 120) {
+      cachedClockPivotPx = lineLeft - dialCenterX;
+      return;
+    }
+  }
+  const dialR = clockDialEl.offsetWidth > 0 ? clockDialEl.offsetWidth / 2 : 260;
+  const gap = window.innerWidth <= 820 ? 24 : Math.min(56, Math.max(32, window.innerWidth * 0.036));
+  cachedClockPivotPx = Math.max(180, dialR + gap);
+}
+
+function syncActiveLineProgress(lines, liveIndex, timeMs) {
+  const activeNode = liveIndex >= 0 ? lineNodes.get(liveIndex) : null;
+  if (!activeNode) return;
+
+  const line = lines[liveIndex];
+  const nextLine = lines[liveIndex + 1];
+  const smooth = !isPerformanceMode();
+
+  if (activeNode.words && activeNode.wordSpans.length > 0) {
+    updateWordSpansProgress(activeNode.wordSpans, activeNode.words, timeMs, { smooth });
+  }
+
+  const startMs = Number(line.time) || 0;
+  const endMs =
+    nextLine && Number.isFinite(nextLine.time) && nextLine.time > startMs
+      ? nextLine.time
+      : Number.isFinite(audio.duration) && audio.duration * 1000 > startMs
+        ? audio.duration * 1000
+        : startMs + 4000;
+  const progress = Math.min(
+    1,
+    Math.max(0, (timeMs - startMs) / Math.max(250, endMs - startMs))
+  );
+  activeNode.el.style.setProperty('--line-progress', progress.toFixed(4));
+}
+
+/* =====================================================================
+   占星钟模式：60fps 临界阻尼弹簧连续径向滚动引擎
+   ===================================================================== */
+function getPairStepDeg(idxA, idxB, centerFloat) {
+  const mA = lineMetrics.get(idxA);
+  const mB = lineMetrics.get(idxB);
+  const hA = (mA ? mA.rawH : 74) * computeScale(idxA - centerFloat, 'clock');
+  const hB = (mB ? mB.rawH : 74) * computeScale(idxB - centerFloat, 'clock');
+  const nearActive = Math.min(Math.abs(idxA - centerFloat), Math.abs(idxB - centerFloat)) < 0.75;
+  const gap = nearActive ? CLOCK_GAP_ACTIVE : CLOCK_GAP_NORMAL;
+  const radToDeg = 180 / Math.PI;
+  return Math.max(11.5, ((hA / 2 + hB / 2 + gap) / cachedClockPivotPx) * radToDeg);
+}
+
+function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
+  const lines = state.currentLyrics || [];
+  if (lines.length === 0 || lines[0]?.isStatic || !canvasEl) return;
+
+  const liveIndex = universalLyricParser.getCurrentIndex(lines, timeMs);
+  const targetIndex = browseTargetIndex !== null ? browseTargetIndex : liveIndex;
+
+  if (targetIndex < 0) {
+    if (lastWindowCenter !== -1) {
+      clearLinePool();
+      lastWindowCenter = -1;
+      lastLiveIndex = -1;
+      updateWatermarkAndIndex(-1);
+    }
+    if (introEl) {
+      introEl.classList.add('visible');
+      if (introUpcomingEl) {
+        introUpcomingEl.textContent = lines[0]?.text || lines[0]?.translation || '';
+      }
+    }
+    return;
+  }
+
+  if (introEl) introEl.classList.remove('visible');
+
+  // 1. 推进连续浮点的钟盘位置 clockWheelPos（临界阻尼弹簧解析积分，零抖动、零过冲、任意刷新率稳定）
+  if (!clockInitialized || immediate || isPerformanceMode()) {
+    clockWheelPos = targetIndex;
+    clockWheelVel = 0;
+    clockInitialized = true;
+    clockLastFrameMs = nowMs;
+  } else {
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - (clockLastFrameMs || nowMs)) / 1000));
+    clockLastFrameMs = nowMs;
+
+    // 远距离拖拽/跳转时缩短起始距离，保持轻盈流畅的数行滑转而非疯狂连转几十圈
+    const rawDiff = targetIndex - clockWheelPos;
+    if (Math.abs(rawDiff) > 6) {
+      clockWheelPos = targetIndex - Math.sign(rawDiff) * 3.2;
+      clockWheelVel = 0;
+    }
+
+    const disp = clockWheelPos - targetIndex;
+    if (Math.abs(disp) > 0.0004 || Math.abs(clockWheelVel) > 0.0004) {
+      const f = Math.exp(-CLOCK_SPRING_OMEGA * dt);
+      const nextDisp = (disp + (clockWheelVel + CLOCK_SPRING_OMEGA * disp) * dt) * f;
+      clockWheelVel =
+        (clockWheelVel - (clockWheelVel + CLOCK_SPRING_OMEGA * disp) * CLOCK_SPRING_OMEGA * dt) *
+        f;
+      clockWheelPos = targetIndex + nextDisp;
+    } else {
+      clockWheelPos = targetIndex;
+      clockWheelVel = 0;
+    }
+  }
+
+  // 2. 维护以当前连续轮位为中心的 ±4 滑动节点窗口
+  const anchor = Math.round(clockWheelPos);
+  const minIdx = Math.max(0, anchor - CLOCK_RADIUS);
+  const maxIdx = Math.min(lines.length - 1, anchor + CLOCK_RADIUS);
+
+  for (const [idx, node] of lineNodes.entries()) {
+    if (idx < minIdx || idx > maxIdx) {
+      node.el.remove();
+      lineNodes.delete(idx);
+    }
+  }
+
+  let addedAny = false;
+  for (let idx = minIdx; idx <= maxIdx; idx++) {
+    let node = lineNodes.get(idx);
+    if (!node) {
+      node = createLineNode(idx, lines[idx], idx - clockWheelPos);
+      node.el.classList.remove('entering');
+      canvasEl.appendChild(node.el);
+      lineNodes.set(idx, node);
+      ensureLineMetrics(idx, node);
+      addedAny = true;
+    } else if (!lineMetrics.has(idx)) {
+      ensureLineMetrics(idx, node);
+    }
+  }
+
+  if (addedAny) refreshClockPivot();
+
+  // 3. C1 连续累加每句精确夹角（跨整数边界完全无跳点）
+  const base = Math.min(lines.length - 1, Math.max(0, Math.floor(clockWheelPos)));
+  const frac = clockWheelPos - base;
+  const angles = new Map();
+
+  if (base < lines.length - 1) {
+    const baseStep = getPairStepDeg(base, base + 1, clockWheelPos);
+    angles.set(base, -frac * baseStep);
+    angles.set(base + 1, (1 - frac) * baseStep);
+  } else {
+    angles.set(base, 0);
+  }
+
+  for (let idx = base + 2; idx <= maxIdx; idx++) {
+    const prev = angles.get(idx - 1) ?? 0;
+    angles.set(idx, prev + getPairStepDeg(idx - 1, idx, clockWheelPos));
+  }
+  for (let idx = base - 1; idx >= minIdx; idx--) {
+    const next = angles.get(idx + 1) ?? 0;
+    angles.set(idx, next - getPairStepDeg(idx, idx + 1, clockWheelPos));
+  }
+
+  // 4. 逐帧写入连续角度、缩放、透明度与微虚化
+  for (let idx = minIdx; idx <= maxIdx; idx++) {
+    const node = lineNodes.get(idx);
+    if (!node) continue;
+    const deg = angles.get(idx) ?? 0;
+    const floatOffset = idx - clockWheelPos;
+    const absOffset = Math.abs(floatOffset);
+    const isActive = idx === targetIndex;
+    const scale = computeScale(floatOffset, 'clock');
+    const absDeg = Math.abs(deg);
+    const opacity = absDeg >= 58 ? 0 : Math.max(0, 1 - Math.pow(absDeg / 58, 1.28));
+    const blurPx = isPerformanceMode() || absOffset < 0.08 ? 0 : Math.min(4.2, absOffset * 1.15);
+
+    node.el.style.setProperty('--angle', `${deg.toFixed(3)}deg`);
+    node.el.style.setProperty('--scale', scale.toFixed(4));
+    node.el.style.setProperty('--clock-opacity', opacity.toFixed(3));
+    node.el.style.setProperty('--clock-blur', `${blurPx.toFixed(2)}px`);
+    node.el.classList.toggle('is-active', isActive);
+    if (!isActive) {
+      node.el.style.setProperty('--line-progress', '0');
+    }
+  }
+
+  if (targetIndex !== lastWindowCenter || liveIndex !== lastLiveIndex) {
+    lastWindowCenter = targetIndex;
+    lastLiveIndex = liveIndex;
+    updateWatermarkAndIndex(targetIndex);
+  }
+
+  syncActiveLineProgress(lines, liveIndex, timeMs);
+}
+
+/* =====================================================================
+   云阶模式：动态高度无重叠阶梯排布 + 宽屏右侧「将至」列
+   ===================================================================== */
+function applyLadderNodeLayout(node, offset, yPx, isActive) {
   node.el.style.setProperty('--offset', String(offset));
   node.el.style.setProperty('--abs-offset', String(Math.abs(offset)));
-  node.el.style.setProperty('--scale', String(computeScale(offset)));
+  node.el.style.setProperty('--scale', String(computeScale(offset, 'ladder')));
   node.el.style.setProperty('--y', `${Math.round(yPx)}px`);
   node.el.classList.toggle('is-active', isActive);
   if (!isActive) {
@@ -286,45 +986,14 @@ function applyNodeLayout(node, offset, yPx, isActive) {
   }
 }
 
-// 测量原文折行后最宽那一行的实际可见像素宽度（消除 text-wrap: balance 折行留白导致译文飘远的问题）
-function syncNodeInkWidth(node) {
-  const { el, textEl } = node;
-  if (!textEl || textEl.offsetWidth <= 0) {
-    el.style.removeProperty('--ink-w');
-    return;
-  }
-  const elRect = textEl.getBoundingClientRect();
-  if (elRect.width <= 0) {
-    el.style.removeProperty('--ink-w');
-    return;
-  }
-  const scaleX = elRect.width / textEl.offsetWidth;
-  if (!Number.isFinite(scaleX) || scaleX <= 0.05) return;
-
-  const range = document.createRange();
-  range.selectNodeContents(textEl);
-  let maxRight = elRect.left;
-  for (const rect of range.getClientRects()) {
-    if (rect.width > 0.5 && rect.right > maxRight) {
-      maxRight = rect.right;
-    }
-  }
-  const inkW = Math.ceil((maxRight - elRect.left) / scaleX);
-  if (inkW > 0) {
-    el.style.setProperty('--ink-w', `${inkW}px`);
-  }
-}
-
-// 根据窗口内每行真实渲染高度与缩放系数动态累算纵坐标，彻底避免长句/双语行互相重叠
-function computeDynamicYs(centerIndex, minIdx, maxIdx) {
+function computeLadderYs(centerIndex, minIdx, maxIdx) {
   const heights = new Map();
   for (let idx = minIdx; idx <= maxIdx; idx++) {
     const node = lineNodes.get(idx);
     if (!node) continue;
-    syncNodeInkWidth(node);
+    const m = ensureLineMetrics(idx, node);
     const offset = idx - centerIndex;
-    const rawH = node.el.offsetHeight || 72;
-    heights.set(idx, rawH * computeScale(offset));
+    heights.set(idx, m.rawH * computeScale(offset, 'ladder'));
   }
 
   const ys = new Map();
@@ -347,21 +1016,6 @@ function computeDynamicYs(centerIndex, minIdx, maxIdx) {
   }
 
   return ys;
-}
-
-function relayoutVisibleLines() {
-  const lines = state.currentLyrics || [];
-  if (!isLyricStageOpen() || lastWindowCenter < 0 || lines.length === 0 || lines[0]?.isStatic) {
-    return;
-  }
-  const minIdx = Math.max(0, lastWindowCenter - WINDOW_RADIUS);
-  const maxIdx = Math.min(lines.length - 1, lastWindowCenter + WINDOW_RADIUS);
-  const ys = computeDynamicYs(lastWindowCenter, minIdx, maxIdx);
-  for (let idx = minIdx; idx <= maxIdx; idx++) {
-    const node = lineNodes.get(idx);
-    if (!node) continue;
-    applyNodeLayout(node, idx - lastWindowCenter, ys.get(idx) ?? 0, idx === lastWindowCenter);
-  }
 }
 
 function createUpcomingItem(index, line) {
@@ -396,16 +1050,20 @@ function createUpcomingItem(index, line) {
         audio.play().catch(() => {});
         updatePlayButton(true);
       }
-      updateStageWindow(audio.currentTime * 1000);
+      updateLadderWindow(audio.currentTime * 1000);
     }
   });
 
   return item;
 }
 
-// 宽屏右侧「将至」列：展示主云阶下游尚未唱到的数句歌词，支持点击直达
 function updateUpcomingRail(centerIndex, { immediate = false } = {}) {
   if (!upcomingEl || !upcomingListEl) return;
+  if (currentMode !== 'ladder') {
+    upcomingEl.classList.remove('visible');
+    return;
+  }
+
   const lines = state.currentLyrics || [];
   if (lines.length === 0 || lines[0]?.isStatic) {
     upcomingEl.classList.remove('visible');
@@ -468,7 +1126,7 @@ function updateUpcomingRail(centerIndex, { immediate = false } = {}) {
   lastUpcomingStart = startIdx;
 }
 
-function updateStageWindow(timeMs, { immediate = false } = {}) {
+function updateLadderWindow(timeMs, { immediate = false } = {}) {
   const lines = state.currentLyrics || [];
   if (lines.length === 0 || lines[0]?.isStatic || !canvasEl) return;
 
@@ -480,7 +1138,7 @@ function updateStageWindow(timeMs, { immediate = false } = {}) {
       clearLinePool();
       lastWindowCenter = -1;
       lastLiveIndex = -1;
-      updateWatermark(-1);
+      updateWatermarkAndIndex(-1);
     }
     if (introEl) {
       introEl.classList.add('visible');
@@ -497,8 +1155,8 @@ function updateStageWindow(timeMs, { immediate = false } = {}) {
   const centerChanged = centerIndex !== lastWindowCenter || liveIndex !== lastLiveIndex;
   if (centerChanged) {
     const prevCenter = lastWindowCenter;
-    const minIdx = Math.max(0, centerIndex - WINDOW_RADIUS);
-    const maxIdx = Math.min(lines.length - 1, centerIndex + WINDOW_RADIUS);
+    const minIdx = Math.max(0, centerIndex - LADDER_RADIUS);
+    const maxIdx = Math.min(lines.length - 1, centerIndex + LADDER_RADIUS);
 
     for (const [idx, node] of lineNodes.entries()) {
       if (idx < minIdx || idx > maxIdx) {
@@ -525,19 +1183,18 @@ function updateStageWindow(timeMs, { immediate = false } = {}) {
       }
     }
 
-    // 先切换好 is-active（让目标当前行显示 .ls-line-rule 再测真实高度），随后一次性计算无重叠纵坐标
     for (let idx = minIdx; idx <= maxIdx; idx++) {
       const node = lineNodes.get(idx);
       if (node) node.el.classList.toggle('is-active', idx === centerIndex);
     }
-    const ys = computeDynamicYs(centerIndex, minIdx, maxIdx);
 
-    // 先把新进入节点放在目标外侧一点的位置，已存在节点直接更新到新位置
+    const ys = computeLadderYs(centerIndex, minIdx, maxIdx);
     const newlySet = new Set(newlyAdded.map((item) => item.idx));
+
     for (let idx = minIdx; idx <= maxIdx; idx++) {
       const node = lineNodes.get(idx);
       if (!node || newlySet.has(idx)) continue;
-      applyNodeLayout(node, idx - centerIndex, ys.get(idx) ?? 0, idx === centerIndex);
+      applyLadderNodeLayout(node, idx - centerIndex, ys.get(idx) ?? 0, idx === centerIndex);
     }
 
     if (newlyAdded.length > 0) {
@@ -547,50 +1204,42 @@ function updateStageWindow(timeMs, { immediate = false } = {}) {
           !immediate && prevCenter >= 0 ? (item.targetOffset >= 0 ? 72 : -72) : 0;
         item.node.el.style.setProperty('--offset', String(item.spawnOffset));
         item.node.el.style.setProperty('--abs-offset', String(Math.abs(item.spawnOffset)));
-        item.node.el.style.setProperty('--scale', String(computeScale(item.spawnOffset)));
+        item.node.el.style.setProperty('--scale', String(computeScale(item.spawnOffset, 'ladder')));
         item.node.el.style.setProperty('--y', `${Math.round(targetY + spawnShift)}px`);
       }
       void canvasEl.offsetWidth;
       for (const item of newlyAdded) {
         item.node.el.classList.remove('entering');
-        applyNodeLayout(item.node, item.targetOffset, ys.get(item.idx) ?? 0, item.isActive);
+        applyLadderNodeLayout(item.node, item.targetOffset, ys.get(item.idx) ?? 0, item.isActive);
       }
     }
 
     lastWindowCenter = centerIndex;
     lastLiveIndex = liveIndex;
-    updateWatermark(centerIndex);
+    updateWatermarkAndIndex(centerIndex);
     updateUpcomingRail(centerIndex, { immediate });
   }
 
-  const activeNode = liveIndex >= 0 ? lineNodes.get(liveIndex) : null;
-  if (activeNode) {
-    const line = lines[liveIndex];
-    const nextLine = lines[liveIndex + 1];
-    const smooth = !isPerformanceMode();
+  syncActiveLineProgress(lines, liveIndex, timeMs);
+}
 
-    if (activeNode.words && activeNode.wordSpans.length > 0) {
-      updateWordSpansProgress(activeNode.wordSpans, activeNode.words, timeMs, { smooth });
-    }
-
-    const startMs = Number(line.time) || 0;
-    const endMs =
-      nextLine && Number.isFinite(nextLine.time) && nextLine.time > startMs
-        ? nextLine.time
-        : Number.isFinite(audio.duration) && audio.duration * 1000 > startMs
-          ? audio.duration * 1000
-          : startMs + 4000;
-    const progress = Math.min(
-      1,
-      Math.max(0, (timeMs - startMs) / Math.max(250, endMs - startMs))
-    );
-    activeNode.el.style.setProperty('--line-progress', progress.toFixed(4));
+function handleResize() {
+  if (!isLyricStageOpen()) return;
+  lineMetrics.clear();
+  refreshClockPivot();
+  const timeMs = (Number(audio.currentTime) || 0) * 1000;
+  if (currentMode === 'clock') {
+    updateClockModeFrame(timeMs, performance.now(), { immediate: true });
+  } else {
+    lastWindowCenter = -9999;
+    updateLadderWindow(timeMs, { immediate: true });
   }
 }
 
 function startLoop() {
   if (rafId || !isLyricStageOpen() || document.hidden) return;
-  const tick = () => {
+  clockLastFrameMs = performance.now();
+  const tick = (nowMs) => {
     rafId = 0;
     if (!isLyricStageOpen() || document.hidden) return;
 
@@ -601,7 +1250,14 @@ function startLoop() {
       syncLyricsSource();
     }
 
-    updateStageWindow((Number(audio.currentTime) || 0) * 1000);
+    const timeSec = Number(audio.currentTime) || 0;
+    if (currentMode === 'clock') {
+      updateClockModeFrame(timeSec * 1000, nowMs);
+      updateAstrolabeHands(timeSec);
+    } else {
+      updateLadderWindow(timeSec * 1000);
+    }
+
     rafId = requestAnimationFrame(tick);
   };
   rafId = requestAnimationFrame(tick);
@@ -636,13 +1292,17 @@ function stepBrowse(delta) {
     browsePillEl.classList.add('visible');
   }
 
-  updateStageWindow((Number(audio.currentTime) || 0) * 1000);
+  const timeMs = (Number(audio.currentTime) || 0) * 1000;
+  if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
+  else updateLadderWindow(timeMs);
 
   clearTimeout(browseResetTimer);
   browseResetTimer = setTimeout(() => {
     clearBrowseMode();
     if (isLyricStageOpen()) {
-      updateStageWindow((Number(audio.currentTime) || 0) * 1000);
+      const curMs = (Number(audio.currentTime) || 0) * 1000;
+      if (currentMode === 'clock') updateClockModeFrame(curMs, performance.now());
+      else updateLadderWindow(curMs);
     }
   }, BROWSE_RESET_MS);
 }
@@ -659,7 +1319,9 @@ function seekRelativeLine(delta) {
   if (target && Number.isFinite(target.time)) {
     clearBrowseMode();
     audio.currentTime = Math.max(0, target.time / 1000);
-    updateStageWindow(audio.currentTime * 1000);
+    const timeMs = audio.currentTime * 1000;
+    if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
+    else updateLadderWindow(timeMs);
   }
 }
 
@@ -678,12 +1340,15 @@ export function openLyricStage() {
   closeSettings();
   closeStats();
 
+  applyModeUi(currentMode);
   overlayEl.classList.add('open');
   overlayEl.setAttribute('aria-hidden', 'false');
   document.body.classList.add('lyric-stage-open');
 
+  refreshClockPivot();
   syncSongMeta();
   syncLyricsSource();
+  updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
   startLoop();
 }
 
@@ -716,6 +1381,23 @@ export function handleLyricStageKeydown(e) {
   if (!isLyricStageOpen()) return false;
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
 
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    setMode(currentMode === 'ladder' ? 'clock' : 'ladder');
+    return true;
+  }
+
+  if (e.key === '1') {
+    e.preventDefault();
+    setMode('ladder');
+    return true;
+  }
+  if (e.key === '2') {
+    e.preventDefault();
+    setMode('clock');
+    return true;
+  }
+
   if (e.code === 'KeyT') {
     e.preventDefault();
     toggleLyricsTranslation();
@@ -741,6 +1423,13 @@ export function bindLyricStageEvents() {
   if (!cacheElements()) return;
   eventsBound = true;
 
+  applyModeUi(currentMode);
+  modeTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setMode(btn.dataset.mode);
+    });
+  });
+
   overlayEl.addEventListener(
     'wheel',
     (e) => {
@@ -761,6 +1450,7 @@ export function bindLyricStageEvents() {
     if (!isLyricStageOpen()) return;
     syncSongMeta();
     syncLyricsSource();
+    updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
   });
 
   window.addEventListener('dreamisle:lyrics-updated', () => {
@@ -780,7 +1470,13 @@ export function bindLyricStageEvents() {
   audio.addEventListener('seeked', () => {
     if (!isLyricStageOpen()) return;
     clearBrowseMode();
-    updateStageWindow((Number(audio.currentTime) || 0) * 1000);
+    const timeSec = Number(audio.currentTime) || 0;
+    if (currentMode === 'clock') {
+      updateClockModeFrame(timeSec * 1000, performance.now());
+      updateAstrolabeHands(timeSec, { force: true });
+    } else {
+      updateLadderWindow(timeSec * 1000);
+    }
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -789,5 +1485,5 @@ export function bindLyricStageEvents() {
     else startLoop();
   });
 
-  window.addEventListener('resize', relayoutVisibleLines);
+  window.addEventListener('resize', handleResize);
 }

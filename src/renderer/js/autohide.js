@@ -40,11 +40,11 @@ function scheduleHide() {
   }, DELAY);
 }
 
-// 光标是否在「该露出来」的位置：底部触发区，或者压在条 / 翻译按钮上
+// 光标是否在「该露出来」的位置：底部触发区，或者压在条 / 翻译按钮 / 歌词模式切换胶囊上
 function isEngaged(e) {
   if (e.clientY >= window.innerHeight - TRIGGER) return true;
   const t = e.target;
-  return !!(t && t.closest && t.closest('.player-bar, .lyric-translation-toggle'));
+  return !!(t && t.closest && t.closest('.player-bar, .lyric-translation-toggle, .ls-mode-switch'));
 }
 
 function reevaluate() {

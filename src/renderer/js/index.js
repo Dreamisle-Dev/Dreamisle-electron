@@ -307,7 +307,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     // 专辑墙打开时，方向键与 Enter 优先交由 Cover Flow 浏览与翻面
     if (handleAlbumsKeydown(e)) return;
 
-    // 云阶歌词打开时，T 切换翻译、上下键跳句
+    // F6 歌词舞台打开时，Tab / 1-2 切换云阶与时钟、T 切换翻译、上下键跳句
     if (handleLyricStageKeydown(e)) return;
 
     // Space：播放/暂停
