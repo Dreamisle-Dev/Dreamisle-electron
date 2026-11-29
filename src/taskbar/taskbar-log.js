@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const MAX_LOG_BYTES = 256 * 1024;
 let logPath;
+let sessionInitialized = false;
 
 function getLogPath() {
   if (logPath !== undefined) return logPath;
@@ -39,6 +40,13 @@ export function logTaskbar(message, details = null) {
   const file = getLogPath();
   if (!file) return;
   try {
+    if (!sessionInitialized) {
+      sessionInitialized = true;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      // 每次启动首次写入直接覆写旧日志，避免跨次启动持续累加
+      fs.writeFileSync(file, `${line}\n`);
+      return;
+    }
     try {
       if (fs.statSync(file).size > MAX_LOG_BYTES) fs.writeFileSync(file, '');
     } catch {
