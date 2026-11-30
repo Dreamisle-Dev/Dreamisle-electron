@@ -25,7 +25,7 @@ import {
   invokePluginContextMenuAction,
   invokePluginDetailAction,
   invokePluginDrawerItemClick,
-  listPluginSummaries,
+  listPluginSummariesAsync,
   pluginAuthFormSubmit,
   pluginAuthGetAccount,
   pluginAuthLogout,
@@ -50,7 +50,7 @@ async function wrapResult(fn) {
 }
 
 export function registerPluginIpc() {
-  handleMainIpc('plugins:list', () => listPluginSummaries());
+  handleMainIpc('plugins:list', () => listPluginSummariesAsync());
   handleMainIpc('plugins:refresh', () => refreshInstalledPlugins({ startEnabled: true }));
 
   handleMainIpc('plugins:openDir', async () => {

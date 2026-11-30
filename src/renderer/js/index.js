@@ -49,6 +49,7 @@ import { bindLyricsEvents, setLyricsTranslationVisible } from './lyrics.js';
 import {
   toggleSettings,
   closeSettings,
+  isSettingsOpen,
   toggleStats,
   closeStats,
   isStatsOpen,
@@ -269,7 +270,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       } else if (isPluginDetailOpen()) {
         e.preventDefault();
         closePluginDetail();
-      } else if (settingsOverlay.classList.contains('open')) {
+      } else if (isSettingsOpen()) {
         e.preventDefault();
         closeSettings();
       } else if (helpOverlayEl.classList.contains('open')) {
@@ -431,6 +432,8 @@ window.addEventListener('DOMContentLoaded', async () => {
       closeAlbums();
       closeOnlineExplore();
       closeLyricStage();
+      closeSettings();
+      closeStats();
       document.body.classList.add('mini-mode');
     } else {
       state.isMiniMode = false;

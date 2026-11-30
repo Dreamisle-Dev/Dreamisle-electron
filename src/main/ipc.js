@@ -251,21 +251,26 @@ export function registerIpcHandlers() {
 
     let initialCover = null;
     let initialLyrics = null;
+    const hasEnabledPlugins = getPluginEnabledIds().length > 0;
     const prefetch = startupPrefetch;
     if (prefetch && playbackState?.currentSongPath === prefetch.songPath) {
       const [coverRes, lyricsRes] = await Promise.all([
         raceWithinMs(prefetch.coverPromise, 20),
         raceWithinMs(prefetch.lyricsPromise, 20),
       ]);
-      if (coverRes.done) {
+      // 有已启用插件时，主进程启动预热早于 initPlugins()，此时拿到的 null 不能当作“确认无封面/无歌词”缓存，
+      // 否则插件就绪前渲染进程会跳过在线封面/歌词兜底。仅下发非空命中值。
+      if (coverRes.done && (!hasEnabledPlugins || coverRes.value)) {
         initialCover = { songPath: prefetch.songPath, value: coverRes.value };
         if (typeof coverRes.value === 'string' && coverRes.value.length > 0) {
           updateTrayTrackCover(prefetch.songPath, coverRes.value);
         }
       }
       if (lyricsRes.done) {
-        initialLyrics = { songPath: prefetch.songPath, value: lyricsRes.value };
-        // 歌词已直接随 bootstrap 下发，释放启动预热引用
+        if (!hasEnabledPlugins || lyricsRes.value) {
+          initialLyrics = { songPath: prefetch.songPath, value: lyricsRes.value };
+        }
+        // 启动预热已结束，释放一次性句柄
         startupPrefetch = null;
       }
     } else {
@@ -278,7 +283,7 @@ export function registerIpcHandlers() {
       playlists,
       playQueue,
       playbackState,
-      hasEnabledPlugins: getPluginEnabledIds().length > 0,
+      hasEnabledPlugins,
       initialCover,
       initialLyrics,
     };

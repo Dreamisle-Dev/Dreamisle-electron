@@ -30,7 +30,12 @@ import { resolveSongMeta } from '../../shared/song-metadata.js';
 import { escapeHtml } from './helpers.js';
 import { playSingleTrackInQueue } from './playlist.js';
 import { playSong } from './playback.js';
-import { closeAlbums, closeLyricStage, closeOnlineExplore, closeSettings } from './lazy-overlays.js';
+import {
+  closeAlbums,
+  closeLyricStage,
+  closeOnlineExplore,
+  closeSettings,
+} from './lazy-overlays.js';
 
 const TIER_LABELS = { hires: 'Hi-Res', sq: 'SQ', hq: 'HQ', other: 'Other' };
 const CHART_LIMIT = 20;
@@ -38,6 +43,7 @@ const CHART_LIMIT = 20;
 // 最近一次从主进程拉取的统计(计数卡与排行渲染共用)
 let statsData = { plays: {}, meta: {}, firstPlayDate: null };
 let closeCleanupTimer = null;
+let statsRefreshSeq = 0;
 
 export function isStatsOpen() {
   return statsOverlay.classList.contains('open');
@@ -59,6 +65,7 @@ export function openStats() {
 }
 
 export function closeStats() {
+  statsRefreshSeq++;
   statsOverlay.classList.remove('open', 'playing');
   // 等 250ms 淡出结束后再清空封面引用与排行 DOM，避免收起瞬间闪烁同时释放位图/节点
   clearTimeout(closeCleanupTimer);
@@ -149,8 +156,10 @@ export function bindStatsEvents() {
 }
 
 async function refreshStats() {
+  const seq = ++statsRefreshSeq;
   try {
     const stats = await window.dreamApi.getStats();
+    if (seq !== statsRefreshSeq || !isStatsOpen()) return;
     statsData = stats || { plays: {}, firstPlayDate: null };
   } catch (e) {
     return;

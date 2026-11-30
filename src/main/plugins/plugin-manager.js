@@ -124,6 +124,8 @@ function runWithCoverSlot(fn) {
 
 let initialized = false;
 let initPluginsPromise = null;
+let scannedOnce = false;
+let scanPluginsPromise = null;
 let lyricsCacheDirPromise = null;
 
 function getLyricsCacheDir() {
@@ -705,6 +707,7 @@ async function resolveFullConfigForWorker(manifest) {
 }
 
 export async function getPluginConfigForUi(pluginId) {
+  await ensurePluginsScanned();
   const entry = installedPlugins.get(pluginId);
   if (!entry?.manifest) return { values: {}, secretSet: {} };
   const values = resolveEffectiveConfigSync(entry.manifest);
@@ -719,6 +722,7 @@ export async function getPluginConfigForUi(pluginId) {
 }
 
 export async function savePluginConfigFromUi(pluginId, incoming) {
+  await ensurePluginsScanned();
   const entry = installedPlugins.get(pluginId);
   if (!entry?.manifest) throw new Error('Plugin not found');
 
@@ -878,16 +882,44 @@ function stopPluginWorker(pluginId) {
   return runPluginLifecycleOp(pluginId, () => stopPluginWorkerUnlocked(pluginId));
 }
 
+// 仅扫描插件目录的 manifest（纯轻量本地 JSON 读取，不派生子进程），
+// 供启动早期的 plugins:list / getConfig 等 IPC 避免拿到未扫描前的空列表。
+export async function ensurePluginsScanned() {
+  if (scannedOnce) return;
+  if (!scanPluginsPromise) {
+    scanPluginsPromise = scanInstalledPlugins()
+      .then((scanned) => {
+        installedPlugins.clear();
+        for (const item of scanned) {
+          installedPlugins.set(item.id, item);
+        }
+        scannedOnce = true;
+      })
+      .finally(() => {
+        scanPluginsPromise = null;
+      });
+  }
+  await scanPluginsPromise;
+}
+
 export async function initPlugins() {
   if (initialized) return;
   if (!initPluginsPromise) {
-    initPluginsPromise = refreshInstalledPlugins({ startEnabled: true })
-      .then(() => {
-        initialized = true;
-      })
-      .finally(() => {
-        initPluginsPromise = null;
-      });
+    initPluginsPromise = (async () => {
+      await ensurePluginsScanned();
+      // 先把扫描到的清单同步给渲染进程，再并发拉起已启用插件子进程，避免抽屉/设置页首屏闪烁空列表
+      notifyRendererPluginsChanged({ immediate: true });
+      const enabledSet = new Set(getPluginEnabledIds());
+      await Promise.all(
+        [...installedPlugins.values()]
+          .filter((p) => !p.invalid && enabledSet.has(p.id))
+          .map((p) => startPluginWorker(p.id).catch(() => {}))
+      );
+      initialized = true;
+      notifyRendererPluginsChanged({ immediate: true });
+    })().finally(() => {
+      initPluginsPromise = null;
+    });
   }
   await initPluginsPromise;
 }
@@ -898,6 +930,7 @@ export async function refreshInstalledPlugins({ startEnabled = false } = {}) {
   for (const item of scanned) {
     installedPlugins.set(item.id, item);
   }
+  scannedOnce = true;
 
   if (startEnabled) {
     const enabledSet = new Set(getPluginEnabledIds());
@@ -909,6 +942,11 @@ export async function refreshInstalledPlugins({ startEnabled = false } = {}) {
   }
 
   notifyRendererPluginsChanged({ immediate: true });
+  return listPluginSummaries();
+}
+
+export async function listPluginSummariesAsync() {
+  await ensurePluginsScanned();
   return listPluginSummaries();
 }
 
@@ -949,6 +987,7 @@ export function isPluginEnabledAndInstalled(pluginId) {
 }
 
 export async function setPluginEnabled(pluginId, enabled) {
+  await ensurePluginsScanned();
   const entry = installedPlugins.get(pluginId);
   if (!entry || entry.invalid) {
     throw new Error(`插件不可用：${pluginId}`);
@@ -977,6 +1016,7 @@ export async function setPluginEnabled(pluginId, enabled) {
 }
 
 export async function restartPlugin(pluginId) {
+  await ensurePluginsScanned();
   const entry = installedPlugins.get(pluginId);
   if (!entry || entry.invalid) throw new Error(`插件不可用：${pluginId}`);
 
@@ -1205,7 +1245,8 @@ export async function fetchPluginArtworkBuffer(pluginId, artworkUrl) {
 
   const job = (async () => {
     try {
-      if (!initialized) await initPlugins().catch(() => {});
+      // 仅需 manifest 权限白名单，不必阻塞等待所有插件子进程启动完毕
+      await ensurePluginsScanned().catch(() => {});
       const entry = installedPlugins.get(pluginId);
       if (!entry || entry.invalid || !getPluginEnabledIds().includes(pluginId)) return null;
       return await downloadCoverWithRetry(artworkUrl, entry.manifest.permissions);
@@ -1232,7 +1273,8 @@ export function hasEnabledMusicSourcePlugin() {
 // 本地无内嵌封面曲目兜底：向已启用的 music-source 插件询问 source.matchCover（是否启用由插件自身配置控制）
 export async function matchOnlineCoverForLocalTrack(songMeta) {
   if (!songMeta?.title) return null;
-  if (!initialized) await initPlugins().catch(() => {});
+  if (initPluginsPromise) await initPluginsPromise.catch(() => {});
+  else await ensurePluginsScanned().catch(() => {});
 
   const query = {
     title: songMeta.title,
@@ -1244,8 +1286,11 @@ export async function matchOnlineCoverForLocalTrack(songMeta) {
   for (const pluginId of getPluginEnabledIds()) {
     const entry = installedPlugins.get(pluginId);
     if (!entry || entry.invalid || !entry.manifest.capabilities.includes('music-source')) continue;
-    const proc = getRunningProcess(pluginId);
-    if (!proc) continue;
+    let proc = getRunningProcess(pluginId);
+    if (!proc && startingWorkers.has(pluginId)) {
+      proc = await startingWorkers.get(pluginId).catch(() => null);
+    }
+    if (!proc || proc.status !== 'running') continue;
     try {
       const coverSource = await proc.invoke('source.matchCover', { query }, { timeoutMs: 6000 });
       if (!coverSource?.url) continue;
@@ -1282,6 +1327,8 @@ export async function fetchPluginLyrics(songUri) {
 // 具体是否参与本地匹配由各插件自身配置控制，命中结果落盘缓存以供离线复用。
 export async function matchOnlineLyricsForLocalTrack(songMeta) {
   if (!songMeta?.title) return null;
+  if (initPluginsPromise) await initPluginsPromise.catch(() => {});
+  else await ensurePluginsScanned().catch(() => {});
 
   const providers = [];
   for (const pluginId of getPluginEnabledIds()) {
@@ -1289,8 +1336,11 @@ export async function matchOnlineLyricsForLocalTrack(songMeta) {
     if (!entry || entry.invalid || !entry.manifest.capabilities.includes('lyrics-provider')) {
       continue;
     }
-    const proc = getRunningProcess(pluginId);
-    if (proc) providers.push(proc);
+    let proc = getRunningProcess(pluginId);
+    if (!proc && startingWorkers.has(pluginId)) {
+      proc = await startingWorkers.get(pluginId).catch(() => null);
+    }
+    if (proc && proc.status === 'running') providers.push(proc);
   }
   if (providers.length === 0) return null;
 
@@ -1507,14 +1557,20 @@ function normalizeRawLyricsToPayload(raw) {
 
 export async function transformLyricsWithPlugins(rawLyrics, songInfo = null) {
   if (!rawLyrics) return rawLyrics;
+  if (initPluginsPromise) await initPluginsPromise.catch(() => {});
+  else await ensurePluginsScanned().catch(() => {});
+
   const transformers = [];
   for (const pluginId of getPluginEnabledIds()) {
     const entry = installedPlugins.get(pluginId);
     if (!entry || entry.invalid || !entry.manifest.capabilities.includes('lyrics-transformer')) {
       continue;
     }
-    const proc = getRunningProcess(pluginId);
-    if (proc) transformers.push(proc);
+    let proc = getRunningProcess(pluginId);
+    if (!proc && startingWorkers.has(pluginId)) {
+      proc = await startingWorkers.get(pluginId).catch(() => null);
+    }
+    if (proc && proc.status === 'running') transformers.push(proc);
   }
   if (transformers.length === 0) return rawLyrics;
 
@@ -1568,14 +1624,20 @@ export async function resolveFallbackPluginStream(
   };
   if (!track.title) return null;
 
+  if (initPluginsPromise) await initPluginsPromise.catch(() => {});
+  else await ensurePluginsScanned().catch(() => {});
+
   for (const pluginId of getPluginEnabledIds()) {
     if (pluginId === failedPluginId) continue;
     const entry = installedPlugins.get(pluginId);
     if (!entry || entry.invalid || !entry.manifest.capabilities.includes('stream-fallback')) {
       continue;
     }
-    const proc = getRunningProcess(pluginId);
-    if (!proc) continue;
+    let proc = getRunningProcess(pluginId);
+    if (!proc && startingWorkers.has(pluginId)) {
+      proc = await startingWorkers.get(pluginId).catch(() => null);
+    }
+    if (!proc || proc.status !== 'running') continue;
     try {
       const stream = await proc.invoke(
         'source.resolveFallbackStream',

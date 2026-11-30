@@ -134,6 +134,7 @@ export function openOnlineExplore({ forceReload = false } = {}) {
     syncPlayingRowHighlight();
     const scrollEl = document.querySelector('#onlineOverlay .online-scroll');
     if (scrollEl) scrollEl.scrollTop = savedScrollTop;
+    pumpCoverJobs();
     return;
   }
 
@@ -259,6 +260,7 @@ function resetCoverLoader() {
 }
 
 function pumpCoverJobs() {
+  if (!isOnlineExploreOpen()) return;
   while (activeCoverJobs < MAX_ONLINE_COVER_CONCURRENCY && pendingCoverJobs.length > 0) {
     const job = pendingCoverJobs.shift();
     if (!job || job.seq !== loadSeq || !job.imgEl.isConnected) continue;
@@ -475,10 +477,11 @@ function detailQueueOpts() {
 }
 
 async function openMediaDetail(kind, item) {
-  if (!activePluginId || !item?.id) return;
+  const pluginId = activePluginId;
+  if (!pluginId || !item?.id) return;
   const seq = ++loadSeq;
   resetCoverLoader();
-  detailView = {
+  const targetDetail = {
     kind,
     id: item.id,
     title: item.title || '',
@@ -487,20 +490,21 @@ async function openMediaDetail(kind, item) {
     page: 1,
     hasMore: false,
   };
+  detailView = targetDetail;
   renderModeTabs();
   renderStatusBox(t('online.loading'));
 
-  const res =
-    kind === 'album'
-      ? await window.dreamApi.plugins.getAlbumTracks(activePluginId, item.id)
-      : await window.dreamApi.plugins.getPlaylistTracks(
-          activePluginId,
-          item.id,
-          1,
-          PLAYLIST_PAGE_SIZE
-        );
+  let res = null;
+  try {
+    res =
+      kind === 'album'
+        ? await window.dreamApi.plugins.getAlbumTracks(pluginId, item.id)
+        : await window.dreamApi.plugins.getPlaylistTracks(pluginId, item.id, 1, PLAYLIST_PAGE_SIZE);
+  } catch (err) {
+    res = { ok: false, error: { message: err?.message || String(err) } };
+  }
 
-  if (seq !== loadSeq) return;
+  if (seq !== loadSeq || detailView !== targetDetail) return;
   if (!res?.ok) {
     renderStatusBox(formatErr(res?.error));
     return;
@@ -525,7 +529,7 @@ async function openMediaDetail(kind, item) {
 
   contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq, detailQueueOpts()));
   hasLoadedView = true;
-  loadedPluginId = activePluginId;
+  loadedPluginId = pluginId;
   savedScrollTop = 0;
   const scrollEl = document.querySelector('#onlineOverlay .online-scroll');
   if (scrollEl) scrollEl.scrollTop = 0;
@@ -666,42 +670,45 @@ async function loadActiveView({ append = false } = {}) {
       loadMoreBtn.disabled = false;
     }
   } finally {
-    if (loadMoreBtn) loadMoreBtn.disabled = false;
+    if (seq === loadSeq && loadMoreBtn) loadMoreBtn.disabled = false;
   }
 }
 
 async function loadMoreDetailPlaylist() {
-  if (!detailView || detailView.kind !== 'playlist' || !detailView.hasMore || !activePluginId)
+  const targetDetail = detailView;
+  const pluginId = activePluginId;
+  if (!targetDetail || targetDetail.kind !== 'playlist' || !targetDetail.hasMore || !pluginId)
     return;
   const seq = ++loadSeq;
   const loadMoreBtn = getEl('btnOnlineLoadMore');
   if (loadMoreBtn) loadMoreBtn.disabled = true;
 
   try {
-    const nextPage = detailView.page + 1;
+    const nextPage = targetDetail.page + 1;
     const res = await window.dreamApi.plugins.getPlaylistTracks(
-      activePluginId,
-      detailView.id,
+      pluginId,
+      targetDetail.id,
       nextPage,
       PLAYLIST_PAGE_SIZE
     );
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq || detailView !== targetDetail) return;
     if (!res?.ok) return;
 
     const added = res.data?.tracks?.items || [];
-    detailView.page = nextPage;
-    detailView.tracks = [...detailView.tracks, ...added];
-    detailView.hasMore = res.data?.tracks?.hasMore === true;
+    targetDetail.page = nextPage;
+    targetDetail.tracks = [...targetDetail.tracks, ...added];
+    targetDetail.hasMore = res.data?.tracks?.hasMore === true;
     // 若该在线歌单正在播放，同步把新加载的一页追加进播放队列
-    appendToOnlinePlaylistQueue(activePluginId, detailView.id, added);
+    appendToOnlinePlaylistQueue(pluginId, targetDetail.id, added);
 
+    resetCoverLoader();
     const contentEl = getEl('onlineContent');
     if (contentEl) {
-      contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq, detailQueueOpts()));
+      contentEl.replaceChildren(createTrackListEl(targetDetail.tracks, seq, detailQueueOpts()));
     }
-    if (loadMoreBtn) loadMoreBtn.hidden = !detailView.hasMore;
+    if (loadMoreBtn) loadMoreBtn.hidden = !targetDetail.hasMore;
   } finally {
-    if (loadMoreBtn) loadMoreBtn.disabled = false;
+    if (seq === loadSeq && loadMoreBtn) loadMoreBtn.disabled = false;
   }
 }
 
@@ -833,6 +840,11 @@ export function bindOnlineExploreEvents() {
       if (isOnlineExploreOpen()) syncSourcesAndLoad();
     } else if (isOnlineExploreOpen()) {
       renderSourcePills(sources);
+      // 若打开浮层时插件还在启动中导致首次加载失败，待其切到 running 后自动补拉
+      const curPlugin = sources.find((s) => s.id === activePluginId);
+      if (!hasLoadedView && curPlugin?.status === 'running') {
+        loadActiveView({ append: false });
+      }
     }
   });
   window.addEventListener('dreamisle:plugin-data-changed', (e) => {

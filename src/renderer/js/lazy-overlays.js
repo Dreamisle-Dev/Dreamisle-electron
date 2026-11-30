@@ -1,202 +1,254 @@
-// 低频浮层模块按需懒加载代理：避免冷启动阶段解析 albums.js(46KB) / settings.js(39KB) / stats.js(8KB)
-// 及其传递依赖；首次触发交互时动态 import 并一次性绑定模块内事件。
+// 低频浮层模块按需懒加载代理：避免冷启动阶段解析 albums.js / settings.js / stats.js /
+// online-explore.js / lyric-stage.js 及其传递依赖；首次触发交互时动态 import 并一次性绑定事件。
+//
+// 防竞态设计：
+// 1. 每个浮层独立维护 pendingIntent（'open' | 'close' | null），模块尚在 import 中时
+//    close() / 二次 toggle() 会立即翻转或取消挂起的打开意图，模块加载完不会“诈尸弹窗”；
+// 2. 所有互斥浮层共享 cancelOtherPendingOpens：加载 A 期间用户改开 B，立即作废 A 的挂起打开，
+//    即使 A 比 B 先完成加载也绝不会抢占 B；
+// 3. isOpen() 在挂起打开态同样返回 true，保证 Esc 等关闭路径能直接取消加载中的浮层。
 
-let settingsMod = null;
-let settingsPromise = null;
+const exclusiveControllers = [];
 
-function loadSettingsModule() {
-  if (settingsMod) return Promise.resolve(settingsMod);
-  if (!settingsPromise) {
-    settingsPromise = import('./settings.js')
-      .then((mod) => {
-        mod.bindSettingsEvents();
-        settingsMod = mod;
-        return mod;
-      })
-      .catch((error) => {
-        settingsPromise = null;
-        throw error;
-      });
+function cancelOtherPendingOpens(group, exceptCtrl) {
+  for (const ctrl of group) {
+    if (ctrl !== exceptCtrl) ctrl.cancelPendingOpen();
   }
-  return settingsPromise;
+}
+
+export function createLazyOverlay(
+  { importer, bind, open, close, toggle, isOpen, handleKeydown },
+  group = exclusiveControllers
+) {
+  let mod = null;
+  let loadPromise = null;
+  let pendingIntent = null; // 'open' | 'close' | null
+  let pendingArgs = [];
+
+  function ensureLoaded() {
+    if (mod) return Promise.resolve(mod);
+    if (!loadPromise) {
+      loadPromise = importer()
+        .then((loaded) => {
+          bind(loaded);
+          mod = loaded;
+          return loaded;
+        })
+        .catch((error) => {
+          loadPromise = null;
+          pendingIntent = null;
+          pendingArgs = [];
+          throw error;
+        });
+    }
+    return loadPromise;
+  }
+
+  function flushPendingIntent() {
+    if (!mod || !pendingIntent) return;
+    const intent = pendingIntent;
+    const args = pendingArgs;
+    pendingIntent = null;
+    pendingArgs = [];
+    // 模块刚加载完毕时浮层尚未打开，仅在最新意图仍为 'open' 时才真正打开；
+    // 若加载期间已被 close() / cancelPendingOpen() 取消则直接静默丢弃。
+    if (intent === 'open') {
+      open(mod, ...args);
+    }
+  }
+
+  const ctrl = {
+    open(...args) {
+      cancelOtherPendingOpens(group, ctrl);
+      if (mod) {
+        pendingIntent = null;
+        pendingArgs = [];
+        return open(mod, ...args);
+      }
+      pendingIntent = 'open';
+      pendingArgs = args;
+      return ensureLoaded()
+        .then(() => flushPendingIntent())
+        .catch(() => {});
+    },
+
+    toggle(...args) {
+      if (mod) {
+        pendingIntent = null;
+        pendingArgs = [];
+        const willOpen = !isOpen(mod);
+        if (willOpen) cancelOtherPendingOpens(group, ctrl);
+        return toggle(mod, ...args);
+      }
+      if (pendingIntent === 'open') {
+        pendingIntent = 'close';
+        pendingArgs = [];
+        return Promise.resolve();
+      }
+      cancelOtherPendingOpens(group, ctrl);
+      pendingIntent = 'open';
+      pendingArgs = args;
+      return ensureLoaded()
+        .then(() => flushPendingIntent())
+        .catch(() => {});
+    },
+
+    close() {
+      pendingIntent = 'close';
+      pendingArgs = [];
+      if (mod) {
+        pendingIntent = null;
+        close(mod);
+      }
+    },
+
+    cancelPendingOpen() {
+      if (pendingIntent === 'open') {
+        pendingIntent = 'close';
+        pendingArgs = [];
+      }
+    },
+
+    isOpen() {
+      return mod ? Boolean(isOpen(mod)) : pendingIntent === 'open';
+    },
+
+    handleKeydown(e) {
+      return mod && handleKeydown ? Boolean(handleKeydown(mod, e)) : false;
+    },
+  };
+
+  group.push(ctrl);
+  return ctrl;
+}
+
+const settingsOverlayCtrl = createLazyOverlay({
+  importer: () => import('./settings.js'),
+  bind: (m) => m.bindSettingsEvents(),
+  open: (m) => m.openSettings(),
+  close: (m) => m.closeSettings(),
+  toggle: (m) => m.toggleSettings(),
+  isOpen: (m) => m.isSettingsOpen(),
+});
+
+export function openSettings() {
+  return settingsOverlayCtrl.open();
 }
 
 export function toggleSettings() {
-  if (settingsMod) return settingsMod.toggleSettings();
-  return loadSettingsModule()
-    .then((mod) => mod.toggleSettings())
-    .catch(() => {});
+  return settingsOverlayCtrl.toggle();
 }
 
 export function closeSettings() {
-  if (settingsMod) settingsMod.closeSettings();
+  settingsOverlayCtrl.close();
 }
 
-let albumsMod = null;
-let albumsPromise = null;
-
-function loadAlbumsModule() {
-  if (albumsMod) return Promise.resolve(albumsMod);
-  if (!albumsPromise) {
-    albumsPromise = import('./albums.js')
-      .then((mod) => {
-        mod.bindAlbumsEvents();
-        albumsMod = mod;
-        return mod;
-      })
-      .catch((error) => {
-        albumsPromise = null;
-        throw error;
-      });
-  }
-  return albumsPromise;
+export function isSettingsOpen() {
+  return settingsOverlayCtrl.isOpen();
 }
+
+const albumsOverlayCtrl = createLazyOverlay({
+  importer: () => import('./albums.js'),
+  bind: (m) => m.bindAlbumsEvents(),
+  open: (m) => m.openAlbums(),
+  close: (m) => m.closeAlbums(),
+  toggle: (m) => m.toggleAlbums(),
+  isOpen: (m) => m.isAlbumsOpen(),
+  handleKeydown: (m, e) => m.handleAlbumsKeydown(e),
+});
 
 export function openAlbums() {
-  if (albumsMod) return albumsMod.openAlbums();
-  return loadAlbumsModule()
-    .then((mod) => mod.openAlbums())
-    .catch(() => {});
+  return albumsOverlayCtrl.open();
 }
 
 export function toggleAlbums() {
-  if (albumsMod) return albumsMod.toggleAlbums();
-  return loadAlbumsModule()
-    .then((mod) => mod.toggleAlbums())
-    .catch(() => {});
+  return albumsOverlayCtrl.toggle();
 }
 
 export function closeAlbums() {
-  if (albumsMod) albumsMod.closeAlbums();
+  albumsOverlayCtrl.close();
 }
 
 export function isAlbumsOpen() {
-  return albumsMod ? albumsMod.isAlbumsOpen() : false;
+  return albumsOverlayCtrl.isOpen();
 }
 
 export function handleAlbumsKeydown(e) {
-  return albumsMod ? albumsMod.handleAlbumsKeydown(e) : false;
+  return albumsOverlayCtrl.handleKeydown(e);
 }
 
-let statsMod = null;
-let statsPromise = null;
-
-function loadStatsModule() {
-  if (statsMod) return Promise.resolve(statsMod);
-  if (!statsPromise) {
-    statsPromise = import('./stats.js')
-      .then((mod) => {
-        mod.bindStatsEvents();
-        statsMod = mod;
-        return mod;
-      })
-      .catch((error) => {
-        statsPromise = null;
-        throw error;
-      });
-  }
-  return statsPromise;
-}
+const statsOverlayCtrl = createLazyOverlay({
+  importer: () => import('./stats.js'),
+  bind: (m) => m.bindStatsEvents(),
+  open: (m) => m.openStats(),
+  close: (m) => m.closeStats(),
+  toggle: (m) => m.toggleStats(),
+  isOpen: (m) => m.isStatsOpen(),
+});
 
 export function toggleStats() {
-  if (statsMod) return statsMod.toggleStats();
-  return loadStatsModule()
-    .then((mod) => mod.toggleStats())
-    .catch(() => {});
+  return statsOverlayCtrl.toggle();
 }
 
 export function closeStats() {
-  if (statsMod) statsMod.closeStats();
+  statsOverlayCtrl.close();
 }
 
 export function isStatsOpen() {
-  return statsMod ? statsMod.isStatsOpen() : false;
+  return statsOverlayCtrl.isOpen();
 }
 
-let onlineMod = null;
-let onlinePromise = null;
+const onlineOverlayCtrl = createLazyOverlay({
+  importer: () => import('./online-explore.js'),
+  bind: (m) => m.bindOnlineExploreEvents(),
+  open: (m, opts) => m.openOnlineExplore(opts),
+  close: (m) => m.closeOnlineExplore(),
+  toggle: (m) => m.toggleOnlineExplore(),
+  isOpen: (m) => m.isOnlineExploreOpen(),
+});
 
-function loadOnlineModule() {
-  if (onlineMod) return Promise.resolve(onlineMod);
-  if (!onlinePromise) {
-    onlinePromise = import('./online-explore.js')
-      .then((mod) => {
-        mod.bindOnlineExploreEvents();
-        onlineMod = mod;
-        return mod;
-      })
-      .catch((error) => {
-        onlinePromise = null;
-        throw error;
-      });
-  }
-  return onlinePromise;
-}
-
-export function openOnlineExplore() {
-  if (onlineMod) return onlineMod.openOnlineExplore();
-  return loadOnlineModule()
-    .then((mod) => mod.openOnlineExplore())
-    .catch(() => {});
+export function openOnlineExplore(opts) {
+  return onlineOverlayCtrl.open(opts);
 }
 
 export function toggleOnlineExplore() {
-  if (onlineMod) return onlineMod.toggleOnlineExplore();
-  return loadOnlineModule()
-    .then((mod) => mod.toggleOnlineExplore())
-    .catch(() => {});
+  return onlineOverlayCtrl.toggle();
 }
 
 export function closeOnlineExplore() {
-  if (onlineMod) onlineMod.closeOnlineExplore();
+  onlineOverlayCtrl.close();
 }
 
 export function isOnlineExploreOpen() {
-  return onlineMod ? onlineMod.isOnlineExploreOpen() : false;
+  return onlineOverlayCtrl.isOpen();
 }
 
-let lyricStageMod = null;
-let lyricStagePromise = null;
-
-function loadLyricStageModule() {
-  if (lyricStageMod) return Promise.resolve(lyricStageMod);
-  if (!lyricStagePromise) {
-    lyricStagePromise = import('./lyric-stage.js')
-      .then((mod) => {
-        mod.bindLyricStageEvents();
-        lyricStageMod = mod;
-        return mod;
-      })
-      .catch((error) => {
-        lyricStagePromise = null;
-        throw error;
-      });
-  }
-  return lyricStagePromise;
-}
+const lyricStageCtrl = createLazyOverlay({
+  importer: () => import('./lyric-stage.js'),
+  bind: (m) => m.bindLyricStageEvents(),
+  open: (m) => m.openLyricStage(),
+  close: (m) => m.closeLyricStage(),
+  toggle: (m) => m.toggleLyricStage(),
+  isOpen: (m) => m.isLyricStageOpen(),
+  handleKeydown: (m, e) => m.handleLyricStageKeydown(e),
+});
 
 export function openLyricStage() {
-  if (lyricStageMod) return lyricStageMod.openLyricStage();
-  return loadLyricStageModule()
-    .then((mod) => mod.openLyricStage())
-    .catch(() => {});
+  return lyricStageCtrl.open();
 }
 
 export function toggleLyricStage() {
-  if (lyricStageMod) return lyricStageMod.toggleLyricStage();
-  return loadLyricStageModule()
-    .then((mod) => mod.toggleLyricStage())
-    .catch(() => {});
+  return lyricStageCtrl.toggle();
 }
 
 export function closeLyricStage() {
-  if (lyricStageMod) lyricStageMod.closeLyricStage();
+  lyricStageCtrl.close();
 }
 
 export function isLyricStageOpen() {
-  return lyricStageMod ? lyricStageMod.isLyricStageOpen() : false;
+  return lyricStageCtrl.isOpen();
 }
 
 export function handleLyricStageKeydown(e) {
-  return lyricStageMod ? lyricStageMod.handleLyricStageKeydown(e) : false;
+  return lyricStageCtrl.handleKeydown(e);
 }

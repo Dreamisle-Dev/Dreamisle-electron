@@ -580,4 +580,31 @@ export function bindLyricsEvents() {
       setupLineMarquee(state.lyricDoms[state.currentLineIndex]);
     }
   });
+
+  // 延迟拉起的在线歌词插件就绪后：若当前曲目仍无歌词（例如冷启动早于 initPlugins），自动补拉一次
+  let lastRunningLyricsProvidersKey = '';
+  window.addEventListener('dreamisle:plugins-changed', () => {
+    const runningProviders = (state.plugins || [])
+      .filter(
+        (p) =>
+          p.enabled &&
+          !p.invalid &&
+          p.status === 'running' &&
+          Array.isArray(p.manifest?.capabilities) &&
+          (p.manifest.capabilities.includes('lyrics-provider') ||
+            p.manifest.capabilities.includes('music-source'))
+      )
+      .map((p) => p.id)
+      .sort()
+      .join(',');
+
+    if (runningProviders === lastRunningLyricsProvidersKey) return;
+    lastRunningLyricsProvidersKey = runningProviders;
+    if (!runningProviders) return;
+
+    const currentSong = state.songs[state.currentIndex];
+    if (currentSong && state.currentLyrics.length === 0) {
+      loadAndRenderLyrics(currentSong);
+    }
+  });
 }

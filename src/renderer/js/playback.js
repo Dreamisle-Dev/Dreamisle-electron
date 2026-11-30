@@ -109,7 +109,9 @@ function getUpcomingOnlineSongs(maxCount = 2) {
   }
 
   return candidates.filter(
-    (s) => s && (s.source === 'plugin' || (typeof s.path === 'string' && s.path.startsWith('dream-track://')))
+    (s) =>
+      s &&
+      (s.source === 'plugin' || (typeof s.path === 'string' && s.path.startsWith('dream-track://')))
   );
 }
 
@@ -200,6 +202,46 @@ function setPositionState() {
   } catch (e) {}
 }
 
+function clearNullCoverCacheEntries() {
+  for (const [k, v] of [...coverUrlCache.entries()]) {
+    if (!v) coverUrlCache.delete(k);
+  }
+}
+
+let lastRunningMusicSourcesKey = '';
+
+// 延迟拉起的音源插件就绪后：清掉启动早期留下的空封面负缓存，若当前曲目仍无封面则补拉一次在线兜底
+window.addEventListener('dreamisle:plugins-changed', () => {
+  const runningSources = (state.plugins || [])
+    .filter(
+      (p) =>
+        p.enabled &&
+        !p.invalid &&
+        p.status === 'running' &&
+        Array.isArray(p.manifest?.capabilities) &&
+        p.manifest.capabilities.includes('music-source')
+    )
+    .map((p) => p.id)
+    .sort()
+    .join(',');
+
+  if (runningSources === lastRunningMusicSourcesKey) return;
+  const hadSources = lastRunningMusicSourcesKey.length > 0;
+  lastRunningMusicSourcesKey = runningSources;
+
+  if (!runningSources) return;
+  clearNullCoverCacheEntries();
+
+  const currentSong = state.songs[state.currentIndex];
+  if (
+    currentSong &&
+    !state.currentCoverBlobUrl &&
+    (!hadSources || currentSong.source === 'plugin')
+  ) {
+    updateCoverAndColor(currentSong);
+  }
+});
+
 // 歌名/歌手/专辑三行一起写。主窗口的传输条只显示前两行（.bar-album 平时 display:none），
 // 小窗三行都显示 —— 所以凡是改这几行的地方都得走这里，
 // 否则小窗的专辑行会留着上一首的内容。
@@ -264,7 +306,9 @@ export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {})
   if (currentTimeEl) currentTimeEl.innerText = formatTime(0);
   if (totalTimeEl) {
     totalTimeEl.innerText =
-      Number.isFinite(song.duration) && song.duration > 0 ? formatTime(song.duration) : formatTime(0);
+      Number.isFinite(song.duration) && song.duration > 0
+        ? formatTime(song.duration)
+        : formatTime(0);
   }
 
   setTrackInfo(song);
@@ -299,7 +343,9 @@ export function playSong(index, { fromShuffle = false } = {}) {
   if (currentTimeEl) currentTimeEl.innerText = formatTime(0);
   if (totalTimeEl) {
     totalTimeEl.innerText =
-      Number.isFinite(song.duration) && song.duration > 0 ? formatTime(song.duration) : formatTime(0);
+      Number.isFinite(song.duration) && song.duration > 0
+        ? formatTime(song.duration)
+        : formatTime(0);
   }
   audio.play().catch(() => {
     setBufferingState(false);

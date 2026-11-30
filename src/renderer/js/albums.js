@@ -39,12 +39,7 @@ import {
 import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import { setQueue } from './playlist.js';
 import { playSong, updatePlayButton, saveStateOnChange } from './playback.js';
-import {
-  closeLyricStage,
-  closeOnlineExplore,
-  closeSettings,
-  closeStats,
-} from './lazy-overlays.js';
+import { closeLyricStage, closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 
 // 固定 15 槽位卡片池覆盖 ±6 预挂载视窗与翻面保活，全程 0 DOM 建删
 const MOUNT_RADIUS = 6;
@@ -658,19 +653,26 @@ async function ensurePluginAlbumTracks(album, { force = false } = {}) {
   return job;
 }
 
+let playAlbumSeq = 0;
+
 // 播放指定专辑（从 trackIndex 首开始，保持原碟曲序；插件专辑按需拉取曲目后再入队）
 async function playAlbumAt(album, trackIndex = 0) {
   if (!album) return;
+  const playSeq = ++playAlbumSeq;
+  const gen = openGeneration;
   if (album.source === 'plugin' && (!album.tracksLoaded || !Array.isArray(album.songs))) {
     if (btnAlbumPlay) btnAlbumPlay.disabled = true;
     try {
       await ensurePluginAlbumTracks(album);
     } catch (err) {
-      showSyncToast(err?.message || t('albums.tracksRetry'));
+      if (playSeq === playAlbumSeq) {
+        showSyncToast(err?.message || t('albums.tracksRetry'));
+      }
       return;
     } finally {
-      if (btnAlbumPlay) btnAlbumPlay.disabled = false;
+      if (playSeq === playAlbumSeq && btnAlbumPlay) btnAlbumPlay.disabled = false;
     }
+    if (playSeq !== playAlbumSeq || gen !== openGeneration || !isAlbumsOpen()) return;
     // 曲目加载完成后同步当前激活信息与已翻面曲目单
     if (filteredAlbums[activeIdx]?.key === album.key) {
       syncActiveMeta(activeIdx, true);
@@ -1566,6 +1568,9 @@ function rebuildAlbums({ preferKey = null, focusCurrent = false, forceRemote = f
     return;
   }
 
+  pluginLoadSeq++;
+  pluginAlbumsLoading = false;
+
   const localAll = groupSongsByAlbum(state.librarySongs);
   const q = searchQuery.trim().toLowerCase();
   const filtered = q
@@ -1642,6 +1647,9 @@ export function closeAlbums() {
   if (!albumsOverlay || !isAlbumsOpen()) return;
   openGeneration++;
   pluginLoadSeq++;
+  playAlbumSeq++;
+  pluginAlbumsLoading = false;
+  if (btnAlbumPlay) btnAlbumPlay.disabled = false;
   stopLoop();
   clearTimeout(clickFlipTimer);
   clearTimeout(metaTimer);
@@ -1926,6 +1934,15 @@ export function bindAlbumsEvents() {
     pluginBrowseAlbumsCache.clear();
     if (!isAlbumsOpen()) return;
     const prevSource = activeSource;
+    const enabledSources = getEnabledMusicSourcePlugins();
+    const current = currentPlayingSong();
+    if (!userPickedSource && activeSource === 'local') {
+      if (current?.source === 'plugin' && enabledSources.some((s) => s.id === current.pluginId)) {
+        activeSource = current.pluginId;
+      } else if (state.librarySongs.length === 0 && enabledSources.length > 0) {
+        activeSource = enabledSources[0].id;
+      }
+    }
     syncSourceTabs();
     if (activeSource !== prevSource || activeSource !== 'local') {
       const currentKey = filteredAlbums[activeIdx]?.key || null;

@@ -61,7 +61,8 @@ export function parseByteRange(rangeHeader, totalLength) {
  * 规范化上游音频 MIME 类型，避免部分 CDN（如 QQ 音乐）返回非标准 audio/x-ogg 或通用流导致 Chromium 拒播。
  */
 export function normalizeAudioContentType(upstreamType, fallbackMime) {
-  const raw = typeof upstreamType === 'string' ? upstreamType.split(';')[0].trim().toLowerCase() : '';
+  const raw =
+    typeof upstreamType === 'string' ? upstreamType.split(';')[0].trim().toLowerCase() : '';
   if (raw === 'audio/x-ogg' || raw === 'application/x-ogg') return 'audio/ogg';
   if (raw && raw !== 'application/octet-stream' && raw !== 'binary/octet-stream') {
     return upstreamType;
@@ -130,6 +131,29 @@ function sleepAbortable(ms, signal) {
       reject(new Error('Aborted'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function makeAbortError() {
+  return Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
+function waitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
   });
 }
 
@@ -590,7 +614,9 @@ export function createMediaCacheManager({
               if (bytesRead > 0) {
                 cursor += bytesRead;
                 controller.enqueue(
-                  bytesRead === toRead ? new Uint8Array(buf.buffer, buf.byteOffset, bytesRead) : new Uint8Array(buf.subarray(0, bytesRead))
+                  bytesRead === toRead
+                    ? new Uint8Array(buf.buffer, buf.byteOffset, bytesRead)
+                    : new Uint8Array(buf.subarray(0, bytesRead))
                 );
                 return;
               }
@@ -625,7 +651,7 @@ export function createMediaCacheManager({
   }
 
   /**
-   * 停止与当前播放无关的所有进行中下载（含旧曲目未完成的缓冲与低优先级预载），
+   * 停止与当前播放无关的所有进行中下载（含仍在首包初始化的旧曲目与低优先级预载），
    * 确保 100% 带宽优先保障当前曲目；已完整缓存的曲目仍保留在 LRU 中供切回瞬播。
    */
   function cancelOtherActiveDownloads(exceptKey = null) {
@@ -633,12 +659,46 @@ export function createMediaCacheManager({
       clearTimeout(preloadTimer);
       preloadTimer = null;
     }
-    for (const [key, entry] of entries) {
+    for (const [key, entry] of [...entries]) {
       if (key === exceptKey) continue;
-      if (entry.state === 'downloading') {
+      if (entry.state === 'downloading' || entry.state === 'initializing') {
         removeEntry(entry, 'preempted');
       }
     }
+  }
+
+  async function tryFarSeekPassthrough(entry, rangeHeader, method, signal) {
+    if (entry.state !== 'downloading' || !entry.totalLength || !rangeHeader || method === 'HEAD') {
+      return null;
+    }
+    const parsedRange = parseByteRange(rangeHeader, entry.totalLength);
+    if (
+      !parsedRange ||
+      parsedRange.invalid ||
+      parsedRange.start <= entry.downloadedBytes + FAR_SEEK_BYPASS_THRESHOLD
+    ) {
+      return null;
+    }
+    const directRes = await openUpstreamForRange(
+      { stream: entry.stream, permissions: entry.permissions },
+      rangeHeader,
+      signal,
+      'GET'
+    );
+    if (directRes.ok || directRes.status === 206) {
+      return {
+        mode: 'passthrough',
+        resolved: {
+          stream: entry.stream,
+          permissions: entry.permissions,
+        },
+        upstream: directRes,
+      };
+    }
+    try {
+      directRes.body?.cancel?.();
+    } catch {}
+    return null;
   }
 
   /**
@@ -669,34 +729,8 @@ export function createMediaCacheManager({
       cancelOtherActiveDownloads(key);
 
       // 若仍在下载中且请求的是远端区间（如用户直接拖到后半段或 MP4 moov 探测），直接透传该 Range 避免等待
-      if (existing.state === 'downloading' && existing.totalLength && rangeHeader && method !== 'HEAD') {
-        const parsedRange = parseByteRange(rangeHeader, existing.totalLength);
-        if (
-          parsedRange &&
-          !parsedRange.invalid &&
-          parsedRange.start > existing.downloadedBytes + FAR_SEEK_BYPASS_THRESHOLD
-        ) {
-          const directRes = await openUpstreamForRange(
-            { stream: existing.stream, permissions: existing.permissions },
-            rangeHeader,
-            signal,
-            'GET'
-          );
-          if (directRes.ok || directRes.status === 206) {
-            return {
-              mode: 'passthrough',
-              resolved: {
-                stream: existing.stream,
-                permissions: existing.permissions,
-              },
-              upstream: directRes,
-            };
-          }
-          try {
-            directRes.body?.cancel?.();
-          } catch {}
-        }
-      }
+      const farSeek = await tryFarSeekPassthrough(existing, rangeHeader, method, signal);
+      if (farSeek) return farSeek;
 
       // 若已完整缓存，直接触发后续曲目预载
       if (existing.state === 'complete') {
@@ -709,17 +743,26 @@ export function createMediaCacheManager({
     // 2. 新曲目未缓存：立即中止其他下载任务，把全部带宽让给当前曲目
     cancelOtherActiveDownloads(key);
 
-    // 合并同一首曲目并发首包初始化（含刚启动的预载或 Chromium 并行 HEAD/GET）
+    // 合并同一首曲目并发首包初始化（含刚启动的预载或 Chromium 并行 HEAD/GET/远端 moov 探测）
     if (existing && existing.initPromise) {
-      await existing.initPromise.catch(() => {});
+      await waitWithSignal(existing.initPromise, signal).catch(() => {});
+      if (signal?.aborted) throw makeAbortError();
       const settled = entries.get(key);
       if (settled && (settled.state === 'complete' || settled.state === 'downloading')) {
         settled.priority = 'active';
         touchEntry(settled);
+        const farSeek = await tryFarSeekPassthrough(settled, rangeHeader, method, signal);
+        if (farSeek) return farSeek;
+        if (settled.state === 'complete') {
+          schedulePreloadPump(120);
+        }
         return { mode: 'cached', entry: settled };
       }
     }
 
+    // 使用条目专属 AbortController 与单个短生命周期 HTTP Range 请求解耦，
+    // 防止 Chromium 探测首包后立即取消第一次请求误杀整首曲目的后台渐进缓存流。
+    const initAc = new AbortController();
     const entry = {
       key,
       pluginId,
@@ -737,7 +780,7 @@ export function createMediaCacheManager({
       writerOpen: false,
       readerCount: 0,
       pendingDelete: false,
-      abortController: null,
+      abortController: initAc,
       downloadPromise: null,
       initPromise: null,
       waiters: new Set(),
@@ -748,32 +791,39 @@ export function createMediaCacheManager({
     entries.set(key, entry);
 
     let passthroughResult = null;
-    entry.initPromise = (async () => {
-      let resolved = await resolveStreamWithOptionalFallback(
-        pluginId,
-        trackId,
-        songUri,
-        quality,
-        { forceRefresh: false, silent: false }
-      );
-      let upstream = await openUpstreamForRange(resolved, undefined, signal, 'GET');
+    let callerAbandoned = false;
+    const isStale = () => disposed || entries.get(key) !== entry || initAc.signal.aborted;
+
+    const initJob = (async () => {
+      let resolved = await resolveStreamWithOptionalFallback(pluginId, trackId, songUri, quality, {
+        forceRefresh: false,
+        silent: false,
+      });
+      if (isStale()) throw makeAbortError();
+
+      let upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
 
       // 403 / 410：直链过期，失效缓存重拉一次
-      if ((upstream.status === 403 || upstream.status === 410) && !signal?.aborted) {
+      if ((upstream.status === 403 || upstream.status === 410) && !isStale()) {
         try {
           upstream.body?.cancel?.();
         } catch {}
         if (typeof invalidateStream === 'function') {
           invalidateStream(pluginId, trackId, quality);
         }
-        resolved = await resolveStreamWithOptionalFallback(
-          pluginId,
-          trackId,
-          songUri,
-          quality,
-          { forceRefresh: true, silent: false }
-        );
-        upstream = await openUpstreamForRange(resolved, undefined, signal, 'GET');
+        resolved = await resolveStreamWithOptionalFallback(pluginId, trackId, songUri, quality, {
+          forceRefresh: true,
+          silent: false,
+        });
+        if (isStale()) throw makeAbortError();
+        upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
+      }
+
+      if (isStale()) {
+        try {
+          upstream.body?.cancel?.();
+        } catch {}
+        throw makeAbortError();
       }
 
       if (!upstream.ok && upstream.status !== 206) {
@@ -784,14 +834,14 @@ export function createMediaCacheManager({
         } catch {}
 
         // 若尚未走过 fallback，尝试跨插件兜底音源
-        if (!resolved.isFallback && typeof resolveFallbackStream === 'function' && !signal?.aborted) {
+        if (!resolved.isFallback && typeof resolveFallbackStream === 'function' && !isStale()) {
           const fb = await resolveFallbackStream(songUri, {
             failedPluginId: pluginId,
             errorCode: errCode,
             quality,
           }).catch(() => null);
-          if (fb?.stream?.url) {
-            const fbUpstream = await openUpstreamForRange(fb, undefined, signal, 'GET');
+          if (fb?.stream?.url && !isStale()) {
+            const fbUpstream = await openUpstreamForRange(fb, undefined, initAc.signal, 'GET');
             if (fbUpstream.ok || fbUpstream.status === 206) {
               resolved = {
                 stream: fb.stream,
@@ -806,6 +856,13 @@ export function createMediaCacheManager({
               } catch {}
             }
           }
+        }
+
+        if (isStale()) {
+          try {
+            upstream.body?.cancel?.();
+          } catch {}
+          throw makeAbortError();
         }
 
         if (!upstream.ok && upstream.status !== 206) {
@@ -824,7 +881,13 @@ export function createMediaCacheManager({
 
       // 无已知 Content-Length 或体积超过单曲上限：不写盘，直接透传给 <audio>
       if (!totalLength || totalLength > maxSingleTrackBytes) {
-        entries.delete(key);
+        if (entries.get(key) === entry) entries.delete(key);
+        if (callerAbandoned) {
+          try {
+            upstream.body?.cancel?.();
+          } catch {}
+          return;
+        }
         passthroughResult = { mode: 'passthrough', resolved, upstream };
         return;
       }
@@ -835,18 +898,43 @@ export function createMediaCacheManager({
       entry.contentType = contentType;
       evictIfNeeded(key);
       const fh = await prepareEntryFile(entry);
+      if (isStale()) {
+        try {
+          upstream.body?.cancel?.();
+        } catch {}
+        entry.writerOpen = false;
+        await fh.close().catch(() => {});
+        await unlinkIfSafe(entry);
+        throw makeAbortError();
+      }
       startBackgroundDownload(entry, resolved, upstream, fh);
     })();
 
+    // 由 initJob 自身管理失败清理与 initPromise 收尾，避免调用方提前 abort 导致条目残留或未捕获拒绝
+    entry.initPromise = initJob;
+    initJob
+      .catch(() => {
+        if (entries.get(key) === entry && entry.state === 'initializing') {
+          entries.delete(key);
+        }
+      })
+      .finally(() => {
+        if (entry.initPromise === initJob) entry.initPromise = null;
+      });
+
     try {
-      await entry.initPromise;
+      await waitWithSignal(initJob, signal);
     } catch (err) {
-      if (entries.get(key) === entry) {
-        entries.delete(key);
+      if (signal?.aborted) {
+        callerAbandoned = true;
+        if (passthroughResult?.upstream?.body) {
+          try {
+            passthroughResult.upstream.body.cancel?.();
+          } catch {}
+          passthroughResult = null;
+        }
       }
       throw err;
-    } finally {
-      entry.initPromise = null;
     }
 
     if (passthroughResult) {
@@ -854,31 +942,8 @@ export function createMediaCacheManager({
     }
 
     // 初始化完成后，如果此次请求恰好是远端 Range（例如初始化与远端探测并发），再检查一次远端透传
-    if (entry.state === 'downloading' && entry.totalLength && rangeHeader && method !== 'HEAD') {
-      const parsedRange = parseByteRange(rangeHeader, entry.totalLength);
-      if (
-        parsedRange &&
-        !parsedRange.invalid &&
-        parsedRange.start > entry.downloadedBytes + FAR_SEEK_BYPASS_THRESHOLD
-      ) {
-        const directRes = await openUpstreamForRange(
-          { stream: entry.stream, permissions: entry.permissions },
-          rangeHeader,
-          signal,
-          'GET'
-        );
-        if (directRes.ok || directRes.status === 206) {
-          return {
-            mode: 'passthrough',
-            resolved: { stream: entry.stream, permissions: entry.permissions },
-            upstream: directRes,
-          };
-        }
-        try {
-          directRes.body?.cancel?.();
-        } catch {}
-      }
-    }
+    const farSeek = await tryFarSeekPassthrough(entry, rangeHeader, method, signal);
+    if (farSeek) return farSeek;
 
     return { mode: 'cached', entry };
   }
@@ -891,7 +956,12 @@ export function createMediaCacheManager({
     const key = makeCacheKey(pluginId, trackId, quality);
 
     const existing = entries.get(key);
-    if (existing && (existing.state === 'complete' || existing.state === 'downloading' || existing.state === 'initializing')) {
+    if (
+      existing &&
+      (existing.state === 'complete' ||
+        existing.state === 'downloading' ||
+        existing.state === 'initializing')
+    ) {
       if (existing.downloadPromise) {
         await existing.downloadPromise.catch(() => {});
       }
@@ -906,6 +976,7 @@ export function createMediaCacheManager({
       }
     }
 
+    const preloadAc = new AbortController();
     const entry = {
       key,
       pluginId,
@@ -923,7 +994,7 @@ export function createMediaCacheManager({
       writerOpen: false,
       readerCount: 0,
       pendingDelete: false,
-      abortController: null,
+      abortController: preloadAc,
       downloadPromise: null,
       initPromise: null,
       waiters: new Set(),
@@ -943,8 +1014,10 @@ export function createMediaCacheManager({
         quality,
         { forceRefresh: false, silent: true }
       );
-      if (!resolved || disposed || entries.get(key) !== entry) {
-        if (!resolved) failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
+      if (!resolved || disposed || entries.get(key) !== entry || preloadAc.signal.aborted) {
+        if (!resolved && !preloadAc.signal.aborted && !disposed) {
+          failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
+        }
         if (entries.get(key) === entry) entries.delete(key);
         return;
       }
@@ -958,14 +1031,17 @@ export function createMediaCacheManager({
         }
       }
 
-      const fetchAc = new AbortController();
-      entry.abortController = fetchAc;
-      const upstream = await openUpstreamForRange(resolved, undefined, fetchAc.signal, 'GET');
-      if ((!upstream.ok && upstream.status !== 206) || fetchAc.signal.aborted || disposed) {
+      const upstream = await openUpstreamForRange(resolved, undefined, preloadAc.signal, 'GET');
+      if (
+        (!upstream.ok && upstream.status !== 206) ||
+        preloadAc.signal.aborted ||
+        disposed ||
+        entries.get(key) !== entry
+      ) {
         try {
           upstream.body?.cancel?.();
         } catch {}
-        if (!fetchAc.signal.aborted) {
+        if (!preloadAc.signal.aborted && !disposed) {
           failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
         }
         if (entries.get(key) === entry) entries.delete(key);
@@ -991,6 +1067,15 @@ export function createMediaCacheManager({
       );
       evictIfNeeded(key);
       const fh = await prepareEntryFile(entry);
+      if (disposed || entries.get(key) !== entry || preloadAc.signal.aborted) {
+        try {
+          upstream.body?.cancel?.();
+        } catch {}
+        entry.writerOpen = false;
+        await fh.close().catch(() => {});
+        await unlinkIfSafe(entry);
+        return;
+      }
       startBackgroundDownload(entry, resolved, upstream, fh);
       downloadReady = true;
     })();
@@ -1000,12 +1085,15 @@ export function createMediaCacheManager({
       entry.initPromise = null;
       if (downloadReady && entry.downloadPromise) {
         await entry.downloadPromise;
-        if (entry.state === 'failed') {
+        if (entry.state === 'failed' && !preloadAc.signal.aborted) {
           failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
         }
       }
-    } catch {
-      failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
+    } catch (err) {
+      // 主动取消（切歌/改队列/关闭）不计入失败冷却，避免误封有效曲目预载
+      if (!preloadAc.signal.aborted && err?.name !== 'AbortError' && !disposed) {
+        failedPreloadUntil.set(key, Date.now() + FAILED_PRELOAD_COOLDOWN_MS);
+      }
       if (entries.get(key) === entry && entry.state !== 'complete') {
         entries.delete(key);
       }
@@ -1047,7 +1135,10 @@ export function createMediaCacheManager({
           if (cooldown && cooldown > now) return false;
           if (cooldown) failedPreloadUntil.delete(k);
           const e = entries.get(k);
-          return !e || (e.state !== 'complete' && e.state !== 'downloading' && e.state !== 'initializing');
+          return (
+            !e ||
+            (e.state !== 'complete' && e.state !== 'downloading' && e.state !== 'initializing')
+          );
         });
         if (!nextTarget) break;
 
@@ -1088,14 +1179,18 @@ export function createMediaCacheManager({
     }
     upcomingTargets = nextList;
 
-    // 若队列中的预载目标变更且正在预载一首不在新列表里的曲目，立即中止旧预载
+    // 若队列中的预载目标变更且正在预载（含首包初始化阶段）一首不在新列表里的曲目，立即中止旧预载
     if (currentPreloadKey && currentPreloadKey !== activeKey) {
       const stillNeeded = upcomingTargets.some(
         (t) => makeCacheKey(t.pluginId, t.trackId, t.quality) === currentPreloadKey
       );
       if (!stillNeeded) {
         const stale = entries.get(currentPreloadKey);
-        if (stale && stale.state === 'downloading' && stale.priority === 'preload') {
+        if (
+          stale &&
+          (stale.state === 'downloading' || stale.state === 'initializing') &&
+          stale.priority === 'preload'
+        ) {
           removeEntry(stale, 'queue-changed');
         }
       }

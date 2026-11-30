@@ -379,8 +379,14 @@ function stopPreviewSync() {
   previewSyncTimer = null;
 }
 
+let settingsRefreshSeq = 0;
+
+export function isSettingsOpen() {
+  return Boolean(settingsOverlay && settingsOverlay.classList.contains('open'));
+}
+
 export function toggleSettings() {
-  if (settingsOverlay.classList.contains('open')) closeSettings();
+  if (isSettingsOpen()) closeSettings();
   else openSettings();
 }
 
@@ -398,14 +404,15 @@ export async function openSettings() {
   settingsOverlay.classList.add('open');
   restoreSettingsPanel();
   startPreviewSync();
-  await refreshSettingsUi();
+  const applied = await refreshSettingsUi();
   // 文件夹列表与预设渲染完成后重校准一次滚动锚点，避免高度变化导致定位偏移
-  if (settingsOverlay.classList.contains('open')) {
+  if (applied && isSettingsOpen()) {
     scrollToSettingsSection(getSavedSettingsPanel(), false);
   }
 }
 
 export function closeSettings() {
+  settingsRefreshSeq++;
   document.body.classList.remove('settings-open');
   settingsOverlay.classList.remove('open');
   stopPreviewSync();
@@ -416,13 +423,15 @@ export function closeSettings() {
   clearTimeout(closeCleanupTimer);
   closeCleanupTimer = setTimeout(() => {
     closeCleanupTimer = null;
-    if (!settingsOverlay.classList.contains('open')) clearPreviewCovers();
+    if (!isSettingsOpen()) clearPreviewCovers();
   }, 280);
 }
 
 // 打开时同步主进程中的设置到控件
 export async function refreshSettingsUi() {
+  const seq = ++settingsRefreshSeq;
   const settings = await window.dreamApi.getSettings();
+  if (seq !== settingsRefreshSeq || !isSettingsOpen()) return false;
   const lang = settings.language || 'zh-CN';
   langSelectList.querySelectorAll('.lang-select-option').forEach((item) => {
     const selected = item.dataset.value === lang;
@@ -475,6 +484,7 @@ export async function refreshSettingsUi() {
   syncEqUi();
   syncNowPlayingPreviews();
   await refreshPluginSettingsUi();
+  return seq === settingsRefreshSeq && isSettingsOpen();
 }
 
 export function renderFolderList(folders) {
@@ -897,6 +907,7 @@ export function bindSettingsEvents() {
     }
     fontSelectWrap.classList.add('open');
     await ensureSystemFonts(); // 读取失败时仅提示，不展开列表
+    if (!isSettingsOpen() || !fontSelectWrap.classList.contains('open')) return;
     if (state.fontsLoadFailed) {
       closeFontDropdown(fontSelectWrap, fontOptions);
       return;
@@ -983,6 +994,7 @@ export function bindSettingsEvents() {
     }
     taskbarFontSelectWrap.classList.add('open');
     await ensureSystemFonts();
+    if (!isSettingsOpen() || !taskbarFontSelectWrap.classList.contains('open')) return;
     if (state.fontsLoadFailed) {
       closeFontDropdown(taskbarFontSelectWrap, taskbarFontOptions);
       return;
