@@ -143,22 +143,52 @@ function getWindowsTrayIconPixelSize() {
   }
 }
 
+// Electron/Chromium 在 Windows 上把非 .ico 的 NativeImage 转为 HICON（CreateHICONFromSkBitmap）时，
+// 会把 SkBitmap 的预乘 Alpha BGRA 直接写入 hbmColor，而 Windows 任务栏托盘按未预乘（Straight Alpha）
+// 渲染 HICON，导致白色圆角抗锯齿像素被二次乘 Alpha 压暗成四角黑点。
+// 这里把最终尺寸的位图反预乘还原为 Straight Alpha，使生成的 HICON 与 Win32 原生 LoadImageW(.ico) 一致。
+function toWin32StraightAlphaIcon(img) {
+  if (!img || img.isEmpty()) return img;
+  const { width, height } = img.getSize();
+  if (width <= 0 || height <= 0) return img;
+  const raw = Buffer.from(img.toBitmap());
+  if (raw.length !== width * height * 4) return img;
+
+  for (let i = 0; i < raw.length; i += 4) {
+    const a = raw[i + 3];
+    if (a === 0) {
+      raw[i] = 0;
+      raw[i + 1] = 0;
+      raw[i + 2] = 0;
+    } else if (a < 255) {
+      raw[i] = Math.min(255, Math.round((raw[i] * 255) / a));
+      raw[i + 1] = Math.min(255, Math.round((raw[i + 1] * 255) / a));
+      raw[i + 2] = Math.min(255, Math.round((raw[i + 2] * 255) / a));
+    }
+  }
+  return nativeImage.createFromBitmap(raw, { width, height });
+}
+
 function buildWindowsTrayIcon(targetPx = getWindowsTrayIconPixelSize()) {
   const exactAsset = targetPx === 16 ? 'icon_16x16.png' : targetPx === 32 ? 'icon_32x32.png' : null;
   if (exactAsset) {
     const exactImg = nativeImage.createFromPath(path.join(__dirname, '../assets', exactAsset));
-    if (!exactImg.isEmpty()) return exactImg;
+    if (!exactImg.isEmpty()) return toWin32StraightAlphaIcon(exactImg);
   }
 
   const hiResImg = nativeImage.createFromPath(path.join(__dirname, '../assets/icon_256x256.png'));
   if (!hiResImg.isEmpty()) {
-    return hiResImg.resize({ width: targetPx, height: targetPx, quality: 'best' });
+    return toWin32StraightAlphaIcon(
+      hiResImg.resize({ width: targetPx, height: targetPx, quality: 'best' })
+    );
   }
 
   const fallbackIco = nativeImage.createFromPath(path.join(__dirname, '../assets/app_icon.ico'));
   return fallbackIco.isEmpty()
     ? fallbackIco
-    : fallbackIco.resize({ width: targetPx, height: targetPx, quality: 'best' });
+    : toWin32StraightAlphaIcon(
+        fallbackIco.resize({ width: targetPx, height: targetPx, quality: 'best' })
+      );
 }
 
 function refreshWindowsTrayIconIfNeeded() {
