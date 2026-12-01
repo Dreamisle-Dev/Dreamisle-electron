@@ -106,7 +106,6 @@ contextBridge.exposeInMainWorld('dreamApi', {
     openDir: () => ipcRenderer.invoke('plugins:openDir'),
     installFolder: () => ipcRenderer.invoke('plugins:installFolder'),
     installZip: () => ipcRenderer.invoke('plugins:installZip'),
-    installFromPath: (targetPath) => ipcRenderer.invoke('plugins:installFromPath', targetPath),
     setEnabled: (pluginId, enabled) => ipcRenderer.invoke('plugins:setEnabled', pluginId, enabled),
     restart: (pluginId) => ipcRenderer.invoke('plugins:restart', pluginId),
     uninstall: (pluginId) => ipcRenderer.invoke('plugins:uninstall', pluginId),

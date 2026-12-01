@@ -74,23 +74,30 @@ export function cleanupPluginSettingsOnClose() {
   uninstallConfirmTimers.clear();
 }
 
-function buildPermissionsText(manifest) {
+function buildPermissionsHtml(manifest) {
   const perms = manifest?.permissions || {};
   const parts = [];
   if (Array.isArray(perms.network) && perms.network.length > 0) {
-    parts.push(t('plugins.permNetwork', { hosts: perms.network.join(', ') }));
+    parts.push(escapeHtml(t('plugins.permNetwork', { hosts: perms.network.join(', ') })));
   }
-  if (perms.allowLocalNetwork) parts.push(t('plugins.permLocalNet'));
-  if (perms.secrets) parts.push(t('plugins.permSecrets'));
-  if (perms.playerRead) parts.push(t('plugins.permPlayerRead'));
-  if (perms.playerControl) parts.push(t('plugins.permPlayerControl'));
-  if (perms.queueWrite) parts.push(t('plugins.permQueueWrite'));
-  if (perms.libraryRead) parts.push(t('plugins.permLibraryRead'));
-  if (perms.playlistsRead) parts.push(t('plugins.permPlaylistsRead'));
-  if (perms.playlistsWrite) parts.push(t('plugins.permPlaylistsWrite'));
-  if (perms.ui) parts.push(t('plugins.permUi'));
-  if (perms.files) parts.push(t('plugins.permFiles'));
-  if (parts.length === 0) parts.push(t('plugins.permNone'));
+  if (perms.allowLocalNetwork) {
+    parts.push(`<span class="plugin-perm-risk">${escapeHtml(t('plugins.permLocalNet'))}</span>`);
+  }
+  if (perms.allowInsecureHttp) {
+    parts.push(
+      `<span class="plugin-perm-risk">${escapeHtml(t('plugins.permInsecureHttp'))}</span>`
+    );
+  }
+  if (perms.secrets) parts.push(escapeHtml(t('plugins.permSecrets')));
+  if (perms.playerRead) parts.push(escapeHtml(t('plugins.permPlayerRead')));
+  if (perms.playerControl) parts.push(escapeHtml(t('plugins.permPlayerControl')));
+  if (perms.queueWrite) parts.push(escapeHtml(t('plugins.permQueueWrite')));
+  if (perms.libraryRead) parts.push(escapeHtml(t('plugins.permLibraryRead')));
+  if (perms.playlistsRead) parts.push(escapeHtml(t('plugins.permPlaylistsRead')));
+  if (perms.playlistsWrite) parts.push(escapeHtml(t('plugins.permPlaylistsWrite')));
+  if (perms.ui) parts.push(escapeHtml(t('plugins.permUi')));
+  if (perms.files) parts.push(escapeHtml(t('plugins.permFiles')));
+  if (parts.length === 0) parts.push(escapeHtml(t('plugins.permNone')));
   return parts.join(' · ');
 }
 
@@ -198,7 +205,7 @@ function buildPluginCard(plugin) {
     </div>
     ${manifest.description ? `<p class="plugin-card-desc">${escapeHtml(manifest.description)}</p>` : ''}
     ${plugin.lastError ? `<p class="plugin-card-error">${escapeHtml(plugin.lastError)}</p>` : ''}
-    <div class="plugin-card-perms">${escapeHtml(buildPermissionsText(manifest))}</div>
+    <div class="plugin-card-perms">${buildPermissionsHtml(manifest)}</div>
     <div class="plugin-card-actions">
       ${commandsHtml}
       ${

@@ -6157,6 +6157,11 @@ body.albums-open .lyric-translation.overflowing {
   word-break: break-word;
 }
 
+.plugin-perm-risk {
+  color: #e06c75;
+  font-weight: 500;
+}
+
 .plugin-card-actions {
   display: flex;
   flex-wrap: wrap;

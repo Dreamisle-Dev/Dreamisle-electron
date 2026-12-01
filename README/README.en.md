@@ -25,7 +25,7 @@ Dreamisle is a local-first music player built with Electron. The core applicatio
 - **Playback statistics**: Hold Left `Shift` for 0.5s to view audio quality tiers (Hi-Res / SQ / HQ), full-play/loop counts, total plays, daily average, and a clickable song ranking (preserving metadata snapshots for plugin tracks as well).
 - **10-band equalizer**: 31 Hz–16 kHz, ±12 dB using a cascaded 31 Hz lowshelf + 62 Hz–8 kHz peaking + 16 kHz highshelf topology, 12 built-in presets, and response-aware auto preamp; merges plugin-contributed EQ presets; fully bypassed when disabled.
 - **Mini mode and fullscreen**: `F5` toggles a 300×340 fixed mini window (cover, metadata, 4-line lyrics, scrubber, controls); `F11` (`Ctrl+Cmd+F` on macOS) or the titlebar button toggles app fullscreen.
-- **Plugin ecosystem**: Install plugins from a local folder or `.zip` / `.dplugin` archive under **Settings → 05 · Plugins & Extensions**. Each enabled plugin runs in its own isolated Electron `utilityProcess` behind an explicit permission gate (host allowlists, OS-encrypted `safeStorage` secrets, playback/queue/library/playlist APIs, jailed private file storage, and declarative UI slots) with zero renderer JS/DOM injection. See the full [`dreamisle-plugin-sdk` documentation](../packages/dreamisle-plugin-sdk/README.en.md).
+- **Plugin ecosystem**: Install plugins from a local folder or `.zip` / `.dplugin` archive under **Settings → 05 · Plugins & Extensions**. Each enabled plugin runs in its own Electron `utilityProcess` for crash isolation and zero renderer JS/DOM injection, with explicit host API permission declarations (HTTPS-by-default host allowlists, OS-encrypted `safeStorage` secrets, playback/queue/library/playlist APIs, per-plugin private file directory, and declarative UI slots). Note that `utilityProcess` is not an OS security sandbox—plugins execute trusted local Node.js code with the current user's privileges (similar to VS Code extensions), so only install plugins from trusted sources. See the full [`dreamisle-plugin-sdk` documentation](../packages/dreamisle-plugin-sdk/README.en.md).
 - **System integration & performance mode**: Windows SMTC media keys and flyout; cover-driven ambient lighting; auto-hiding player bar; scroll wheel over cover for volume; performance mode disables blur and continuous animations; full Chinese / English UI.
 
 ## Requirements
@@ -34,7 +34,7 @@ Dreamisle is a local-first music player built with Electron. The core applicatio
 | --- | --- |
 | Windows | Windows 10/11 x64 |
 | macOS | macOS 12 or later (Intel / Apple Silicon) |
-| Development | Node.js 22.12+ (minimum for Electron 40), npm |
+| Development | Node.js 22.12+ (for Electron 45), npm |
 
 ## Installation
 
@@ -80,7 +80,7 @@ Note: on Windows, `Ctrl+Alt+T` responds only to the left Ctrl/Alt keys to avoid 
 - macOS menu bar lyrics are a single line and truncate long lyrics; they do not show translations or per-word highlighting.
 - Desktop lyrics show the original text on the first line; the second line prefers the translation (subject to the translation toggle) and falls back to the next lyric. Menu bar lyrics show the original text only.
 - The equalizer affects only the app's playback path, not system audio.
-- Plugins run in isolated `utilityProcess` workers and cannot inject arbitrary JS/DOM into the renderer; all plugin UI is rendered through host-controlled declarative slots.
+- Plugins run in separate `utilityProcess` workers for crash isolation and cannot inject arbitrary JS/DOM into the renderer; however, plugin code runs in a full Node.js runtime with the current user's permissions. Only install plugins from trusted sources.
 - There is no auto-update; replace the installer manually.
 
 ## Data and configuration
@@ -102,7 +102,7 @@ Lyrics lookup & transform order: adjacent same-name `.lrc` → embedded lyrics �
 
 ## Tech stack
 
-- Electron 40 (ESM, `contextIsolation: true`, `sandbox: true`)
+- Electron 45 (ESM, `contextIsolation: true`, `sandbox: true`)
 - Vanilla JavaScript / CSS
 - Custom atomic JSON config store (`JsonStore` + corruption recovery)
 - `music-metadata`: audio metadata and embedded cover art
@@ -112,7 +112,7 @@ Lyrics lookup & transform order: adjacent same-name `.lrc` → embedded lyrics �
 
 ## Development
 
-Requirements: Node.js 22.12+ (minimum for Electron 40).
+Requirements: Node.js 22.12+.
 
 ```bash
 git submodule update --init --recursive  # Fetch submodules if cloned without --recursive

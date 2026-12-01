@@ -9,6 +9,7 @@
   "scripts": {
     "start": "electron . --profile-startup",
     "format": "prettier --write src/",
+    "sync:submodules": "git submodule update --remote",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac --config.mac.identity=-"
   },

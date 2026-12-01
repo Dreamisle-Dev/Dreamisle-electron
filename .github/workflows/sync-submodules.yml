@@ -1,0 +1,37 @@
+name: Sync Submodule SHAs
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每天北京时间 04:00 自动检查子模块是否有新提交并锁定最新 SHA
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  sync-submodules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Update submodules to latest remote commit
+        run: git submodule update --remote
+
+      - name: Commit updated submodule SHAs (preserve repo owner identity)
+        run: |
+          if git diff --quiet -- packages/; then
+            echo "All submodules are already up to date."
+            exit 0
+          fi
+          AUTHOR_NAME="$(git log -1 --format='%an')"
+          AUTHOR_EMAIL="$(git log -1 --format='%ae')"
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+          git add packages/
+          git commit -m "chore: 更新子模块锁定版本"
+          git push

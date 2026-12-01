@@ -1,8 +1,11 @@
 // 插件系统主进程 IPC 注册：严格走 handleMainIpc / onMainIpc 校验主渲染进程来源。
 import { dialog, shell } from 'electron';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { serializePluginError } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
+import { t } from '../../shared/i18n.js';
 import { handleMainIpc, onMainIpc } from '../security.js';
+import { getMainWindow } from '../window.js';
 import { readPluginArtworkThumbnail } from '../music-library.js';
 import { getPluginsRootDir } from './installer.js';
 import { setPluginPrefetchQueue } from './media-proxy.js';
@@ -49,6 +52,26 @@ async function wrapResult(fn) {
   }
 }
 
+async function confirmPluginInstallTrust(targetPath) {
+  const target = path.basename(targetPath) || targetPath;
+  const win = getMainWindow();
+  const options = {
+    type: 'warning',
+    title: t('plugins.trustInstallTitle'),
+    message: t('plugins.trustInstallMsg', { target }),
+    detail: t('plugins.trustInstallDetail'),
+    buttons: [t('plugins.trustInstallConfirm'), t('plugins.authCancel')],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  };
+  const { response } =
+    win && !win.isDestroyed()
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+  return response === 0;
+}
+
 export function registerPluginIpc() {
   handleMainIpc('plugins:list', () => listPluginSummariesAsync());
   handleMainIpc('plugins:refresh', () => refreshInstalledPlugins({ startEnabled: true }));
@@ -65,6 +88,7 @@ export function registerPluginIpc() {
       properties: ['openDirectory'],
     });
     if (canceled || !filePaths?.[0]) return { ok: true, canceled: true };
+    if (!(await confirmPluginInstallTrust(filePaths[0]))) return { ok: true, canceled: true };
     return wrapResult(() => installPluginFolder(filePaths[0]));
   });
 
@@ -74,19 +98,8 @@ export function registerPluginIpc() {
       filters: [{ name: 'Dreamisle Plugin Archive', extensions: ['zip', 'dplugin'] }],
     });
     if (canceled || !filePaths?.[0]) return { ok: true, canceled: true };
+    if (!(await confirmPluginInstallTrust(filePaths[0]))) return { ok: true, canceled: true };
     return wrapResult(() => installPluginZip(filePaths[0]));
-  });
-
-  // 供测试或拖拽本地目录/压缩包路径使用
-  handleMainIpc('plugins:installFromPath', async (_e, targetPath) => {
-    if (typeof targetPath !== 'string' || !targetPath) {
-      return { ok: false, error: serializePluginError(new Error('Invalid path')) };
-    }
-    return wrapResult(async () => {
-      const st = await fs.stat(targetPath);
-      if (st.isDirectory()) return installPluginFolder(targetPath);
-      return installPluginZip(targetPath);
-    });
   });
 
   handleMainIpc('plugins:setEnabled', (_e, pluginId, enabled) =>

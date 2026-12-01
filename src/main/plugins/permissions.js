@@ -194,6 +194,14 @@ export function assertUrlAllowed(urlString, permissions = {}) {
   }
 
   const allowLocal = permissions?.allowLocalNetwork === true;
+  const allowInsecureHttp = permissions?.allowInsecureHttp === true;
+  if (parsed.protocol === 'http:' && !allowInsecureHttp && !allowLocal) {
+    throw new PluginError(
+      'PERMISSION_DENIED',
+      `Plaintext HTTP URL "${parsed.origin}" requires allowInsecureHttp or allowLocalNetwork permission`
+    );
+  }
+
   if (!allowLocal && isLocalOrPrivateHost(parsed.hostname)) {
     throw new PluginError(
       'PERMISSION_DENIED',

@@ -1,6 +1,6 @@
 # 音梦屿（Dreamisle）
 
-音梦屿是一个基于 Electron 的本地优先音乐播放器。本体专注离线本地播放体验，不内置任何在线音乐服务；同时提供强隔离的插件系统，按需通过第三方插件扩展在线音源、歌词处理、播控联动、声明式界面交互与调音预设——未启用任何插件时，零额外进程、零界面冗余。
+音梦屿是一个基于 Electron 的本地优先音乐播放器。本体专注离线本地播放体验，不内置任何在线音乐服务；同时提供独立进程隔离的插件系统，按需通过第三方插件扩展在线音源、歌词处理、播控联动、声明式界面交互与调音预设——未启用任何插件时，零额外进程、零界面冗余。
 
 - 支持平台：Windows 10/11（x64）、macOS 12+（Intel / Apple Silicon）
 - 界面语言：简体中文 / English
@@ -25,7 +25,7 @@
 - **播放统计**：长按左 `Shift` 0.5 秒打开；统计音质分级（Hi-Res / SQ / HQ）、完整播放/循环次数、总播放次数、日均播放和歌曲排行（支持记录在线插件曲目快照并在排行榜中直接点击回播）。
 - **十段均衡器**：31 Hz–16 kHz，±12 dB，采用 31 Hz lowshelf + 62 Hz–8 kHz peaking + 16 kHz highshelf 级联拓扑，内置 12 组通透向预设与基于真实级联频响的自动前级防削顶；支持合并使用插件声明的 EQ 预设；关闭时旁路音频处理。
 - **小窗模式与全屏**：`F5` 切换 300×340 迷你小窗（显示封面、曲目信息、四行歌词、进度与控制键）；`F11`（macOS 为 `Ctrl+Cmd+F`）或标题栏按钮切换应用全屏。
-- **插件与扩展生态**：在「设置 → 05 · 插件与扩展」中从本地目录或 `.zip` / `.dplugin` 压缩包安装插件。每个已启用插件独占独立 Electron `utilityProcess` 进程，遵循严格沙箱与显式权限声明（域名白名单、系统加密凭据 `safeStorage`、播控/队列/曲库/歌单/私有文件沙箱与声明式 UI 槽位），支持在线音源探索、在线歌词与封面兜底、歌词后处理管线、跨插件流兜底换源、右键菜单/左抽屉/快捷命令/详情弹层与 EQ 预设扩展。详细开发说明见 [`dreamisle-plugin-sdk` 文档](./packages/dreamisle-plugin-sdk/README.md)。
+- **插件与扩展生态**：在「设置 → 05 · 插件与扩展」中从本地目录或 `.zip` / `.dplugin` 压缩包安装插件。每个已启用插件运行在独立的 Electron `utilityProcess` 中实现崩溃隔离与渲染器零注入，宿主 API 遵循显式权限声明（HTTPS 优先域名白名单、系统加密凭据 `safeStorage`、播控/队列/曲库/歌单/私有文件目录与声明式 UI 槽位）；注意 `utilityProcess` 并非操作系统级安全沙箱，插件本质上以当前用户权限运行本地 Node 代码（类似 VS Code 扩展），请仅安装来自可信来源的插件。详细开发说明见 [`dreamisle-plugin-sdk` 文档](./packages/dreamisle-plugin-sdk/README.md)。
 - **系统集成与性能模式**：Windows SMTC 系统媒体控制；封面主色驱动环境光场；播放栏自动隐藏；封面区域滚轮调节音量；性能模式一键关闭模糊与动画以降低集显占用；完整中英文界面。
 
 ## 系统要求
@@ -34,7 +34,7 @@
 | --- | --- |
 | Windows | Windows 10/11 x64 |
 | macOS | macOS 12 或更高（Intel / Apple Silicon） |
-| 开发 | Node.js 22.12+（Electron 40 的最低要求）、npm |
+| 开发 | Node.js 22.12+（Electron 45 支持）、npm |
 
 ## 安装
 
@@ -80,7 +80,7 @@
 - macOS 菜单栏歌词为单行文本，超长歌词会截断，不显示翻译或逐字高亮。
 - 桌面歌词第一行显示原文，第二行优先显示翻译（受翻译开关控制），没有翻译时显示下一句；菜单栏歌词只显示原文。
 - 均衡器仅作用于应用内的播放链路，不影响系统声音。
-- 插件运行在独立 `utilityProcess` 中，不允许向主窗口渲染进程注入任意 JS 或 DOM；插件扩展 UI 全部由宿主声明式槽位渲染。
+- 插件运行在独立 `utilityProcess` 中提供崩溃隔离，且不允许向主窗口渲染进程注入任意 JS 或 DOM；但插件代码本身拥有完整 Node.js 能力与当前用户权限，仅应安装可信来源的第三方插件。
 - 未实现自动更新，需要手动替换安装包。
 
 ## 数据与配置
@@ -102,7 +102,7 @@
 
 ## 技术栈
 
-- Electron 40（ESM，`contextIsolation: true`，`sandbox: true`）
+- Electron 45（ESM，`contextIsolation: true`，`sandbox: true`）
 - 原生 JavaScript / CSS
 - 自研原子 JSON 配置存储（`JsonStore` + 损坏恢复）
 - `music-metadata`：音频元数据与内嵌封面解析
@@ -112,7 +112,7 @@
 
 ## 开发
 
-环境要求：Node.js 22.12+（Electron 40 的最低要求）。
+环境要求：Node.js 22.12+。
 
 ```bash
 git submodule update --init --recursive  # 首次克隆未带 --recursive 时拉取全部子模块
