@@ -292,9 +292,107 @@ function setAudioSource(url) {
   audio.src = url;
 }
 
+// 在线流中断自愈：媒体元素一旦进入 error（例如 MEDIA_ELEMENT_ERROR: Format error），
+// 此后所有 play() 都会立刻以 NotSupportedError 拒绝，且对同一 src 重新赋值不会重新发起请求，
+// 只有显式 load() 才会重走资源选择算法。弱网断流后「点播放没反应、必须切歌」正是这个原因。
+const STREAM_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const RETRYABLE_STREAM_ERROR_CODES = new Set([
+  'NETWORK_ERROR',
+  'TIMEOUT',
+  'STREAM_EXPIRED',
+  'INTERNAL_ERROR',
+]);
+
+let streamRetryAttempt = 0;
+let streamRetryTimer = null;
+let streamRetryToken = 0;
+// 已判定为终止性错误（VIP/版权/登录失效等）时不再重试，避免白重试 30 秒再弹错
+let streamTerminalError = false;
+
+function isOnlineTrack(song = state.songs[state.currentIndex]) {
+  return Boolean(
+    song && (song.source === 'plugin' || String(song.path || '').startsWith('dream-track://'))
+  );
+}
+
+function cancelStreamRetry() {
+  streamRetryToken++;
+  if (streamRetryTimer) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+}
+
+function resetStreamRetry() {
+  cancelStreamRetry();
+  streamRetryAttempt = 0;
+  streamTerminalError = false;
+}
+
+// 保留播放位置重新发起请求：不换曲、只 load()，用于中断后的原地续播
+function reloadCurrentSource(resumeAt = audio.currentTime) {
+  const song = state.songs[state.currentIndex];
+  if (!song || !song.url) return false;
+  const target = Number.isFinite(resumeAt) ? resumeAt : 0;
+  setBufferingState(true);
+  setAudioSource(song.url);
+  audio.load();
+  if (target > 0.5) {
+    const seek = () => {
+      try {
+        audio.currentTime = target;
+      } catch {}
+    };
+    if (audio.readyState >= 1) seek();
+    else audio.addEventListener('loadedmetadata', seek, { once: true });
+  }
+  audio.play().catch(() => {});
+  return true;
+}
+
+// 终止性失败（重试也救不回来）才通知插件，避免弱网抖动触发插件的自动跳歌策略
+function emitPluginStreamError(song, error) {
+  const track = toLifecycleTrack(song);
+  if (!track) return;
+  window.dreamApi.plugins?.emitTrackError({ track, error });
+}
+
+function scheduleStreamRetry() {
+  if (streamRetryTimer) return;
+  if (streamTerminalError) return;
+  const song = state.songs[state.currentIndex];
+  if (!isOnlineTrack(song)) return;
+
+  if (streamRetryAttempt >= STREAM_RETRY_DELAYS_MS.length) {
+    setBufferingState(false);
+    updatePlayButton(false);
+    showSyncToast(t('plugins.streamRetryFailed'));
+    emitPluginStreamError(song, {
+      code: 'NETWORK_ERROR',
+      message: 'Audio stream unavailable after retries',
+    });
+    return;
+  }
+
+  const delay = STREAM_RETRY_DELAYS_MS[streamRetryAttempt];
+  const resumeAt = audio.currentTime;
+  streamRetryAttempt++;
+
+  // 重连过程完全静默：只保留播放键的缓冲态，不弹 toast
+  setBufferingState(true);
+
+  const token = ++streamRetryToken;
+  streamRetryTimer = setTimeout(() => {
+    streamRetryTimer = null;
+    if (token !== streamRetryToken) return;
+    reloadCurrentSource(resumeAt);
+  }, delay);
+}
+
 export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {}) {
   if (index < 0 || index >= state.songs.length) return;
   if (cancelActiveScrub) cancelActiveScrub(false);
+  resetStreamRetry();
   state.currentIndex = index;
   if (state.playMode === 2) shuffleSession.syncCurrent(state.songs, index);
   const song = state.songs[index];
@@ -327,6 +425,7 @@ export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {})
 export function playSong(index, { fromShuffle = false } = {}) {
   if (index < 0 || index >= state.songs.length) return;
   if (cancelActiveScrub) cancelActiveScrub(false);
+  resetStreamRetry();
   state.currentIndex = index;
   if (state.playMode === 2 && !fromShuffle) {
     shuffleSession.syncCurrent(state.songs, index);
@@ -1048,10 +1147,19 @@ export function bindPlaybackEvents() {
       if (state.songs.length === 0) return;
       if (state.currentIndex === -1) playSong(0);
       else {
+        // 媒体元素处于 error 态时 play() 必定以 NotSupportedError 拒绝，必须先 load() 重新发起请求
+        if (audio.error) {
+          resetStreamRetry();
+          updatePlayButton(true);
+          reloadCurrentSource(audio.currentTime);
+          return;
+        }
+        cancelStreamRetry();
         updatePlayButton(true);
         audio.play().catch(() => {
           setBufferingState(false);
           updatePlayButton(false);
+          scheduleStreamRetry();
         });
       }
     } else {
@@ -1075,6 +1183,7 @@ export function bindPlaybackEvents() {
   audio.addEventListener('playing', () => {
     setBufferingState(false);
     updatePlayButton(true);
+    resetStreamRetry();
   });
   audio.addEventListener('canplay', () => {
     setBufferingState(false);
@@ -1109,7 +1218,10 @@ export function bindPlaybackEvents() {
           message: audio.error?.message || 'Audio playback failed',
         },
       });
+      return;
     }
+    // 在线曲目：弱网断流后自动退避重试，而不是停在 error 态等用户切歌
+    scheduleStreamRetry();
   });
   audio.addEventListener('seeked', () => {
     emitPluginPlaybackState();
@@ -1156,12 +1268,33 @@ export function bindPlaybackEvents() {
     if (!current || current.path !== songUri) return;
     setBufferingState(false);
     const code = error?.code || 'INTERNAL_ERROR';
+    // 弱网类错误交给自动重试处理，避免连弹两个提示
+    if (RETRYABLE_STREAM_ERROR_CODES.has(code)) {
+      updatePlayButton(false);
+      scheduleStreamRetry();
+      return;
+    }
     const key = `plugins.err.${code}`;
     const translated = t(key);
     const text =
       translated !== key ? translated : error?.message || t('plugins.err.INTERNAL_ERROR');
+    // 非重试类错误（VIP/版权/登录失效等）是终止性的，按 SDK 契约派发给插件生命周期，
+    // 插件可据此执行自己的跳歌/换源策略
+    streamTerminalError = true;
+    emitPluginStreamError(current, { code, message: error?.message || text });
     showSyncToast(text);
     updatePlayButton(false);
+  });
+
+  // 网络恢复：若当前在线曲目因断流停在 error 态或还在等待重试，立即重连一次
+  window.addEventListener('online', () => {
+    if (streamTerminalError) return;
+    if (!isOnlineTrack()) return;
+    if (!audio.paused) return;
+    if (!audio.error && !streamRetryTimer && streamRetryAttempt === 0) return;
+    resetStreamRetry();
+    updatePlayButton(true);
+    reloadCurrentSource(audio.currentTime);
   });
 
   // 在线插件流音质规格回填（码率/采样率/位深/编码），实时同步统计面板的 Hi-Res / SQ / HQ 分级

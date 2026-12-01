@@ -354,6 +354,7 @@ const dict = {
     'plugins.err.UNSUPPORTED': '该插件暂不支持此操作',
     'plugins.err.TIMEOUT': '插件响应超时，请稍后再试',
     'plugins.err.INTERNAL_ERROR': '插件运行异常，可在设置中查看日志',
+    'plugins.streamRetryFailed': '音源连接中断，已停止重试，可在网络恢复后重新播放',
     'online.title': '在线音源',
     'online.open': '浏览在线音源',
     'online.refresh': '刷新',
@@ -740,6 +741,8 @@ const dict = {
     'plugins.err.UNSUPPORTED': 'This plugin does not support that action',
     'plugins.err.TIMEOUT': 'Plugin timed out — please try again',
     'plugins.err.INTERNAL_ERROR': 'Plugin error — check plugin logs in Settings',
+    'plugins.streamRetryFailed':
+      'Source connection lost and retries stopped. Play again once the network is back.',
     'online.title': 'Online Sources',
     'online.open': 'Browse online sources',
     'online.refresh': 'Refresh',

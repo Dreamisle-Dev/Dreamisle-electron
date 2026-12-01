@@ -18,6 +18,8 @@ import {
   resolveFallbackPluginStream,
   resolvePluginStream,
 } from './plugin-manager.js';
+import { createResumableBody, parseContentRangeStart } from './resumable-body.js';
+import { scopedFetch } from './scoped-fetch.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -112,12 +114,52 @@ export function registerPluginMediaProtocol() {
           try {
             upstream.body?.cancel?.();
           } catch {}
+          return new Response(null, { status: upstream.status, headers: outHeaders });
         }
 
-        return new Response(method === 'HEAD' ? null : upstream.body, {
-          status: upstream.status,
-          headers: outHeaders,
-        });
+        // 无 Content-Length / 超大文件的透传路径同样要扛弱网：
+        // 把上游体包成按 Range 续传的自愈流，断流后从已发出的字节处接着拉。
+        let body = upstream.body;
+        if (body && typeof body.getReader === 'function') {
+          body = createResumableBody({
+            initialUpstream: upstream,
+            initialOffset: parseContentRangeStart(upstream.headers.get('content-range')),
+            openUpstream: (range, signal) => {
+              const headers = { ...(resolved.stream.headers || {}) };
+              if (range) headers.Range = range;
+              return scopedFetch(resolved.stream.url, resolved.permissions, {
+                method: 'GET',
+                headers,
+                signal,
+                timeoutMs: 25000,
+              });
+            },
+            // 直链过期（403/410）：让插件重新解析一次，并把新 url/headers 写回闭包
+            refreshUpstream: async () => {
+              invalidatePluginStream(pluginId, trackId, quality);
+              try {
+                const refreshed = await resolvePluginStream(pluginId, trackId, {
+                  quality,
+                  forceRefresh: true,
+                });
+                if (!refreshed?.stream?.url) return false;
+                // 换了编码/容器就不能按字节续传了，宁可失败也不拼出损坏音频
+                const prevMime = resolved.stream?.mimeType;
+                const nextMime = refreshed.stream.mimeType;
+                if (prevMime && nextMime && prevMime !== nextMime) return false;
+                resolved.stream = refreshed.stream;
+                resolved.permissions = refreshed.permissions;
+                notifyRendererStreamMeta(songUri, refreshed.stream);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            signal: request.signal,
+          });
+        }
+
+        return new Response(body, { status: upstream.status, headers: outHeaders });
       }
 
       const { entry } = acquired;
