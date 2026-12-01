@@ -1,21 +1,342 @@
-// 插件统一受限 HTTP 客户端：使用 Node 原生 fetch（支持自定义 Cookie/Referer/User-Agent 且完整返回 Set-Cookie，
-// 避免 Electron Chromium net.fetch 对 Cookie 请求头报 ERR_BLOCKED_BY_CLIENT 或混用宿主会话 Cookie），
-// 并以 redirect:'manual' 逐跳校验重定向落点的权限与防 SSRF 约束。
+// 插件统一受限 HTTP 客户端：基于 Node 原生 http/https（支持自定义 Cookie/Referer/User-Agent 与完整 Set-Cookie，
+// 避免 Electron Chromium net.fetch 拦截 Cookie 或混用宿主会话），并具备三层安全防护：
+// 1. 逐跳校验 URL 权限与本地/私网黑名单；
+// 2. 非 allowLocalNetwork 场景通过自定义 DNS lookup 钩子在建连前拦截所有解析到回环/私网 IP 的域名（防 DNS rebinding）；
+// 3. 跨源重定向时按 Fetch 规范剥离 Cookie / Authorization / Proxy-Authorization / Referer / Origin 敏感头。
+import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 import { PluginError } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
-import { assertUrlAllowed } from './permissions.js';
+import { assertUrlAllowed, isPrivateIp } from './permissions.js';
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const NO_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const CROSS_ORIGIN_STRIP_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'referer',
+  'origin',
+  'host',
+]);
+
+/**
+ * 在 TCP 建连前校验 DNS 解析出的全部 IP，阻断指向回环/私网/链路本地/CGNAT 等地址的域名与 DNS rebinding。
+ */
+function safePublicLookup(hostname, options, callback) {
+  let cb = callback;
+  let opts = options;
+  if (typeof opts === 'function') {
+    cb = opts;
+    opts = {};
+  }
+  const wantAll = Boolean(opts && opts.all);
+  const family = opts && (opts.family === 4 || opts.family === 6) ? opts.family : 0;
+
+  dns.lookup(hostname, { family, all: true, verbatim: true }, (err, addresses) => {
+    if (err) {
+      cb(err);
+      return;
+    }
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0) {
+      cb(new PluginError('NETWORK_ERROR', `DNS lookup returned no addresses for "${hostname}"`));
+      return;
+    }
+    const allowedList = list.filter((entry) => !isPrivateIp(entry.address));
+    if (allowedList.length === 0) {
+      cb(
+        new PluginError(
+          'PERMISSION_DENIED',
+          `Host "${hostname}" resolved to blocked local/private IP "${list[0].address}"`
+        )
+      );
+      return;
+    }
+    if (wantAll) {
+      cb(null, allowedList);
+    } else {
+      cb(null, allowedList[0].address, allowedList[0].family);
+    }
+  });
+}
+
+// 隔离公网与本地/私网连接池，防止 allowLocalNetwork 插件的 keep-alive 连接被普通插件复用
+const publicHttpAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 32,
+  lookup: safePublicLookup,
+});
+const publicHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 32,
+  lookup: safePublicLookup,
+});
+const localHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 32 });
+const localHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 32 });
+
+function deleteHeaderCaseInsensitive(headerMap, lowerNameSet) {
+  for (const key of Object.keys(headerMap)) {
+    if (lowerNameSet.has(key.toLowerCase())) {
+      delete headerMap[key];
+    }
+  }
+}
+
+function normalizeRequestBody(body) {
+  if (body === undefined || body === null) return undefined;
+  if (Buffer.isBuffer(body)) return body;
+  if (typeof body === 'string') return Buffer.from(body, 'utf8');
+  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (body instanceof URLSearchParams) return Buffer.from(body.toString(), 'utf8');
+  return Buffer.from(String(body), 'utf8');
+}
+
+function buildWebHeaders(rawHeaders = []) {
+  const headers = new Headers();
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    const k = rawHeaders[i];
+    const v = rawHeaders[i + 1];
+    try {
+      headers.append(k, v);
+    } catch {}
+  }
+  return headers;
+}
+
+function wrapDecompressionStream(incoming, method, headers) {
+  const status = incoming.statusCode || 200;
+  if (method === 'HEAD' || NO_BODY_STATUSES.has(status) || REDIRECT_STATUSES.has(status)) {
+    incoming.resume();
+    return null;
+  }
+
+  const rawEnc = (headers.get('content-encoding') || '').trim().toLowerCase();
+  let stream = incoming;
+
+  if (rawEnc === 'gzip' || rawEnc === 'x-gzip') {
+    stream = incoming.pipe(zlib.createGunzip());
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+  } else if (rawEnc === 'deflate') {
+    stream = incoming.pipe(zlib.createInflate());
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+  } else if (rawEnc === 'br') {
+    stream = incoming.pipe(zlib.createBrotliDecompress());
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+  } else if (rawEnc === 'zstd' && typeof zlib.createZstdDecompress === 'function') {
+    stream = incoming.pipe(zlib.createZstdDecompress());
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+  }
+
+  // 若上游 incoming 异常或下游取消流，确保双向清理避免 socket 泄漏与未捕获 error
+  if (stream !== incoming) {
+    incoming.on('error', (err) => stream.destroy(err));
+    stream.on('close', () => {
+      if (!incoming.destroyed) incoming.destroy();
+    });
+  }
+
+  return Readable.toWeb(stream);
+}
+
+function sendSingleHop(
+  parsedUrl,
+  { method, headers, bodyBuf, allowLocal, signal, lookup, onStreamClose }
+) {
+  return new Promise((resolve, reject) => {
+    const isHttps = parsedUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const defaultAgent = allowLocal
+      ? isHttps
+        ? localHttpsAgent
+        : localHttpAgent
+      : isHttps
+        ? publicHttpsAgent
+        : publicHttpAgent;
+
+    const reqHeaders = {};
+    let hasAcceptEncoding = false;
+    let hasContentLength = false;
+    let hasRange = false;
+    for (const [k, v] of Object.entries(headers)) {
+      if (v === undefined || v === null) continue;
+      const lower = k.toLowerCase();
+      if (lower === 'accept-encoding') hasAcceptEncoding = true;
+      if (lower === 'content-length') hasContentLength = true;
+      if (lower === 'range') hasRange = true;
+      reqHeaders[k] = String(v);
+    }
+    if (!hasAcceptEncoding && !hasRange) {
+      reqHeaders['Accept-Encoding'] = 'gzip, deflate, br';
+    }
+    if (bodyBuf !== undefined && method !== 'GET' && method !== 'HEAD' && !hasContentLength) {
+      reqHeaders['Content-Length'] = String(bodyBuf.byteLength);
+    }
+
+    const reqOptions = {
+      protocol: parsedUrl.protocol,
+      hostname: parsedUrl.hostname.replace(/^\[|\]$/g, ''),
+      port: parsedUrl.port || (isHttps ? 443 : 80),
+      path: `${parsedUrl.pathname}${parsedUrl.search}`,
+      method,
+      headers: reqHeaders,
+      signal,
+    };
+    if (typeof lookup === 'function') {
+      reqOptions.lookup = lookup;
+      reqOptions.agent = false;
+    } else {
+      reqOptions.agent = defaultAgent;
+    }
+
+    let settled = false;
+    const req = transport.request(reqOptions, (incoming) => {
+      if (settled) {
+        incoming.destroy();
+        return;
+      }
+      settled = true;
+
+      const status = incoming.statusCode || 200;
+      const statusText = incoming.statusMessage || '';
+      const webHeaders = buildWebHeaders(incoming.rawHeaders);
+      const bodyStream = wrapDecompressionStream(incoming, method, webHeaders);
+
+      // Node Web Response 构造器不允许 3xx 带 body 或非法状态码，3xx 在上层处理重定向
+      if (REDIRECT_STATUSES.has(status)) {
+        resolve({
+          status,
+          ok: false,
+          statusText,
+          headers: webHeaders,
+          body: null,
+        });
+        return;
+      }
+
+      try {
+        const res = new Response(bodyStream, { status, statusText, headers: webHeaders });
+        if (typeof onStreamClose === 'function') {
+          if (bodyStream) {
+            incoming.once('close', onStreamClose);
+          } else {
+            onStreamClose();
+          }
+        }
+        resolve(res);
+      } catch (err) {
+        incoming.destroy();
+        reject(err);
+      }
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+
+    if (bodyBuf !== undefined && method !== 'GET' && method !== 'HEAD') {
+      req.end(bodyBuf);
+    } else {
+      req.end();
+    }
+  });
+}
+
+/**
+ * 流式读取 Response 字节体并在超过 maxBytes 时立即取消底层流，防止恶意大包导致主进程 OOM。
+ */
+export async function readResponseBufferWithLimit(
+  res,
+  maxBytes,
+  errorMessage = `HTTP response exceeded ${maxBytes} bytes limit`
+) {
+  const rawCl = res?.headers?.get?.('content-length');
+  if (rawCl) {
+    const declared = Number(rawCl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await res.body?.cancel?.();
+      } catch {}
+      throw new PluginError('NETWORK_ERROR', errorMessage);
+    }
+  }
+
+  if (!res?.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PluginError('NETWORK_ERROR', errorMessage);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+}
 
 export async function scopedFetch(
   rawUrl,
   permissions,
-  { method = 'GET', headers = {}, body, signal, timeoutMs = 15000 } = {}
+  { method = 'GET', headers = {}, body, signal, timeoutMs = 15000, lookup } = {}
 ) {
-  let currentUrl = assertUrlAllowed(rawUrl, permissions).href;
+  let currentParsed = assertUrlAllowed(rawUrl, permissions);
   let currentMethod = typeof method === 'string' ? method.toUpperCase() : 'GET';
-  let currentBody = body;
+  let currentBody = normalizeRequestBody(body);
   const baseHeaders = headers && typeof headers === 'object' ? { ...headers } : {};
+  const allowLocal = permissions?.allowLocalNetwork === true;
+
+  // 若调用方传入自定义 lookup（如单测），非 allowLocalNetwork 仍需包裹公网 IP 校验
+  const effectiveLookup =
+    typeof lookup === 'function'
+      ? allowLocal
+        ? lookup
+        : (hostname, opts, cb) => {
+            const wantAll = Boolean(opts && opts.all);
+            lookup(hostname, opts, (err, addrOrList, family) => {
+              if (err) return cb(err);
+              const list = Array.isArray(addrOrList)
+                ? addrOrList
+                : [{ address: addrOrList, family }];
+              const allowedList = list.filter((item) => !isPrivateIp(item.address));
+              if (allowedList.length === 0) {
+                return cb(
+                  new PluginError(
+                    'PERMISSION_DENIED',
+                    `Host "${hostname}" resolved to blocked local/private IP "${list[0]?.address || ''}"`
+                  )
+                );
+              }
+              return wantAll
+                ? cb(null, allowedList)
+                : cb(null, allowedList[0].address, allowedList[0].family);
+            });
+          }
+      : undefined;
 
   const ac = new AbortController();
   let timedOut = false;
@@ -28,35 +349,38 @@ export async function scopedFetch(
       : null;
 
   const onOuterAbort = () => ac.abort();
+  let outerAbortAttached = false;
+  const detachOuterAbort = () => {
+    if (signal && outerAbortAttached) {
+      outerAbortAttached = false;
+      signal.removeEventListener('abort', onOuterAbort);
+    }
+  };
   if (signal) {
     if (signal.aborted) {
       if (timer) clearTimeout(timer);
       throw new PluginError('TIMEOUT', 'Request aborted');
     }
     signal.addEventListener('abort', onOuterAbort, { once: true });
+    outerAbortAttached = true;
   }
 
+  let headersReturned = false;
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const reqHeaders = new Headers();
-      for (const [k, v] of Object.entries(baseHeaders)) {
-        if (v !== undefined && v !== null) reqHeaders.set(k, String(v));
-      }
-
-      const init = {
-        method: currentMethod,
-        headers: reqHeaders,
-        redirect: 'manual',
-        signal: ac.signal,
-      };
-      if (currentBody !== undefined && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
-        init.body = currentBody;
-      }
-
       let res;
       try {
-        res = await globalThis.fetch(currentUrl, init);
+        res = await sendSingleHop(currentParsed, {
+          method: currentMethod,
+          headers: baseHeaders,
+          bodyBuf: currentBody,
+          allowLocal,
+          signal: ac.signal,
+          lookup: effectiveLookup,
+          onStreamClose: detachOuterAbort,
+        });
       } catch (err) {
+        if (err instanceof PluginError) throw err;
         if (timedOut) {
           throw new PluginError('TIMEOUT', `HTTP request timed out (${timeoutMs}ms)`);
         }
@@ -70,36 +394,51 @@ export async function scopedFetch(
 
       if (REDIRECT_STATUSES.has(res.status)) {
         const location = res.headers.get('location');
-        if (!location) return res;
+        if (!location) {
+          headersReturned = true;
+          return new Response(null, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+        }
         if (hop === MAX_REDIRECTS) {
           throw new PluginError('NETWORK_ERROR', 'Too many redirects');
         }
-        try {
-          res.body?.cancel?.();
-        } catch {}
-        const nextUrl = new URL(location, currentUrl).href;
+
+        const nextUrl = new URL(location, currentParsed.href).href;
         // 发起重定向请求之前即校验目标域名与私网限制，彻底阻断 SSRF
-        currentUrl = assertUrlAllowed(nextUrl, permissions).href;
+        const nextParsed = assertUrlAllowed(nextUrl, permissions);
+
+        // 跨源（主机、端口或协议任一变化，含 HTTPS 降级）时剥离敏感头，防止凭据跨主机泄露
+        if (nextParsed.origin !== currentParsed.origin) {
+          deleteHeaderCaseInsensitive(baseHeaders, CROSS_ORIGIN_STRIP_HEADERS);
+        } else {
+          deleteHeaderCaseInsensitive(baseHeaders, new Set(['host']));
+        }
+
+        currentParsed = nextParsed;
         if (
           res.status === 303 ||
           ((res.status === 301 || res.status === 302) && currentMethod === 'POST')
         ) {
           currentMethod = 'GET';
           currentBody = undefined;
-          delete baseHeaders['Content-Type'];
-          delete baseHeaders['content-type'];
-          delete baseHeaders['Content-Length'];
-          delete baseHeaders['content-length'];
+          deleteHeaderCaseInsensitive(baseHeaders, new Set(['content-type', 'content-length']));
         }
         continue;
       }
 
+      headersReturned = true;
       return res;
     }
 
     throw new PluginError('NETWORK_ERROR', 'Too many redirects');
   } finally {
     if (timer) clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onOuterAbort);
+    // 若未返回可消费响应流，立即解绑 outer signal 防泄漏；返回流时由 incoming 'close' 解绑
+    if (!headersReturned) {
+      detachOuterAbort();
+    }
   }
 }

@@ -42,7 +42,7 @@ import {
   store,
 } from '../store.js';
 import { assertUrlAllowed } from './permissions.js';
-import { scopedFetch } from './scoped-fetch.js';
+import { readResponseBufferWithLimit, scopedFetch } from './scoped-fetch.js';
 import { createPluginStorage } from './storage.js';
 import {
   getPluginsRootDir,
@@ -1180,16 +1180,24 @@ async function downloadCoverWithRetry(url, permissions, headers = undefined) {
           timeoutMs: COVER_DOWNLOAD_TIMEOUT_MS,
         });
         if (!res.ok) {
+          try {
+            res.body?.cancel?.();
+          } catch {}
           if (attempt === 0 && res.status >= 500) continue;
           return null;
         }
-        const ab = await res.arrayBuffer();
-        if (!ab.byteLength || ab.byteLength > MAX_COVER_DOWNLOAD_BYTES) return null;
+        const buffer = await readResponseBufferWithLimit(
+          res,
+          MAX_COVER_DOWNLOAD_BYTES,
+          'Cover image exceeded 15MB limit'
+        );
+        if (!buffer.byteLength) return null;
         return {
-          buffer: Buffer.from(ab),
+          buffer,
           format: res.headers.get('content-type') || 'image/jpeg',
         };
-      } catch {
+      } catch (err) {
+        if (err instanceof PluginError && err.message.includes('exceeded')) return null;
         if (attempt === 0) continue;
         return null;
       }

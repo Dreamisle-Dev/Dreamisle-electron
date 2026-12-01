@@ -33,10 +33,67 @@ async function readJsonSafe(filePath, fallback) {
   }
 }
 
-async function writeJsonAtomic(filePath, obj) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
+let warnedWeakBackend = false;
+let warnedPlaintextFallback = false;
+
+async function isSafeStorageAvailable() {
+  if (typeof safeStorage.isAsyncEncryptionAvailable === 'function') {
+    return Boolean(await safeStorage.isAsyncEncryptionAvailable());
+  }
+  return typeof safeStorage.isEncryptionAvailable === 'function'
+    ? Boolean(safeStorage.isEncryptionAvailable())
+    : false;
+}
+
+function warnIfWeakLinuxBackend() {
+  if (warnedWeakBackend || process.platform !== 'linux') return;
+  if (typeof safeStorage.getSelectedStorageBackend !== 'function') return;
+  try {
+    const backend = safeStorage.getSelectedStorageBackend();
+    if (backend === 'basic_text') {
+      warnedWeakBackend = true;
+      console.warn(
+        '[Dreamisle][plugins] Linux safeStorage fell back to weak "basic_text" backend. ' +
+          'Install and unlock gnome-keyring or kwallet for OS-level credential encryption.'
+      );
+    }
+  } catch {}
+}
+
+async function encryptSecretValue(plainText) {
+  warnIfWeakLinuxBackend();
+  if (typeof safeStorage.encryptStringAsync === 'function') {
+    return await safeStorage.encryptStringAsync(plainText);
+  }
+  return safeStorage.encryptString(plainText);
+}
+
+async function decryptSecretValue(buf) {
+  if (typeof safeStorage.decryptStringAsync === 'function') {
+    const res = await safeStorage.decryptStringAsync(buf);
+    if (typeof res === 'string') return { result: res, shouldReEncrypt: false };
+    return {
+      result: typeof res?.result === 'string' ? res.result : null,
+      shouldReEncrypt: Boolean(res?.shouldReEncrypt),
+    };
+  }
+  return { result: safeStorage.decryptString(buf), shouldReEncrypt: false };
+}
+
+async function writeJsonAtomic(filePath, obj, { mode } = {}) {
+  const dirMode = mode === 0o600 ? 0o700 : undefined;
+  await fs.mkdir(path.dirname(filePath), {
+    recursive: true,
+    ...(dirMode ? { mode: dirMode } : {}),
+  });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(obj, null, 2), 'utf8');
+  await fs.writeFile(tempPath, JSON.stringify(obj, null, 2), {
+    encoding: 'utf8',
+    ...(mode ? { mode } : {}),
+  });
+  if (mode && process.platform !== 'win32') {
+    await fs.chmod(tempPath, mode).catch(() => {});
+  }
   await fs.rename(tempPath, filePath);
 }
 
@@ -157,7 +214,7 @@ export function createPluginStorage(pluginId) {
   async function persistSecrets() {
     const snapshot = { ...(secretsCache || {}) };
     secretsWriteChain = secretsWriteChain
-      .then(() => writeJsonAtomic(secretsFile, snapshot))
+      .then(() => writeJsonAtomic(secretsFile, snapshot, { mode: 0o600 }))
       .catch(() => {});
     return secretsWriteChain;
   }
@@ -200,8 +257,18 @@ export function createPluginStorage(pluginId) {
       if (!entry || typeof entry !== 'object') return null;
       try {
         if (entry.enc === true) {
-          if (!safeStorage.isEncryptionAvailable()) return null;
-          return safeStorage.decryptString(Buffer.from(entry.data, 'base64'));
+          if (!(await isSafeStorageAvailable())) return null;
+          const { result, shouldReEncrypt } = await decryptSecretValue(
+            Buffer.from(entry.data, 'base64')
+          );
+          if (typeof result === 'string' && shouldReEncrypt) {
+            try {
+              const rotated = await encryptSecretValue(result);
+              map[key] = { enc: true, data: rotated.toString('base64') };
+              void persistSecrets();
+            } catch {}
+          }
+          return result;
         }
         return typeof entry.data === 'string' ? entry.data : null;
       } catch {
@@ -219,12 +286,21 @@ export function createPluginStorage(pluginId) {
       if (!Object.hasOwn(map, key) && Object.keys(map).length >= MAX_SECRET_KEYS) {
         throw new Error('Plugin secret key limit exceeded');
       }
-      if (safeStorage.isEncryptionAvailable()) {
+      if (await isSafeStorageAvailable()) {
+        const encrypted = await encryptSecretValue(value);
         map[key] = {
           enc: true,
-          data: safeStorage.encryptString(value).toString('base64'),
+          data: encrypted.toString('base64'),
         };
       } else {
+        if (!warnedPlaintextFallback) {
+          warnedPlaintextFallback = true;
+          console.warn(
+            '[Dreamisle][plugins] OS safeStorage encryption is unavailable; ' +
+              'plugin secrets are stored with mode 0600 without OS encryption. ' +
+              'On Linux, please install and unlock gnome-keyring or kwallet.'
+          );
+        }
         map[key] = { enc: false, data: value };
       }
       await persistSecrets();

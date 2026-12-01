@@ -8,7 +8,7 @@ import {
   deserializePluginError,
   serializePluginError,
 } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
-import { scopedFetch } from './scoped-fetch.js';
+import { readResponseBufferWithLimit, scopedFetch } from './scoped-fetch.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT_PATH = path.join(__dirname, 'plugin-worker.js');
@@ -329,10 +329,11 @@ export class PluginProcess {
       timeoutMs,
     });
 
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength > MAX_HTTP_RESPONSE_BYTES) {
-      throw new PluginError('NETWORK_ERROR', 'HTTP response exceeded 10MB limit');
-    }
+    const bodyBuf = await readResponseBufferWithLimit(
+      res,
+      MAX_HTTP_RESPONSE_BYTES,
+      'HTTP response exceeded 10MB limit'
+    );
 
     const headers = {};
     res.headers.forEach((value, key) => {
@@ -346,7 +347,7 @@ export class PluginProcess {
       ok: res.ok,
       headers,
       setCookies,
-      bodyBase64: Buffer.from(arrayBuf).toString('base64'),
+      bodyBase64: bodyBuf.toString('base64'),
     };
   }
 
