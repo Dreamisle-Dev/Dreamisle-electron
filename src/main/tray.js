@@ -1,4 +1,4 @@
-import { app, Menu, Tray, nativeImage } from 'electron';
+import { app, Menu, Tray, nativeImage, screen } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { t } from '../shared/i18n.js';
@@ -14,6 +14,9 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let tray = null;
+let lastWindowsTrayPx = 0;
+let trayDisplayMetricsHandler = null;
+let trayDisplayTopologyHandler = null;
 
 // 菜单栏歌词（macOS）由 menubar-lyrics 模块注册；托盘只负责展示开关，
 // 不反向 import 该模块，避免 menubar → tray 的循环依赖。
@@ -128,24 +131,86 @@ export function rebuildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate()));
 }
 
+// Windows 托盘通知区始终位于主显示器，目标物理像素 = round(16 * primaryScaleFactor)
+// （100%=16px、125%=20px、150%=24px、175%=28px、200%=32px...）。
+// 避免将图标硬缩为 16×16 导致高分屏二次拉伸发虚，也兼容打包进 app.asar 后的高分缩放。
+function getWindowsTrayIconPixelSize() {
+  try {
+    const scaleFactor = Number(screen.getPrimaryDisplay()?.scaleFactor) || 1;
+    return Math.max(16, Math.min(64, Math.round(16 * scaleFactor)));
+  } catch {
+    return 16;
+  }
+}
+
+function buildWindowsTrayIcon(targetPx = getWindowsTrayIconPixelSize()) {
+  const exactAsset = targetPx === 16 ? 'icon_16x16.png' : targetPx === 32 ? 'icon_32x32.png' : null;
+  if (exactAsset) {
+    const exactImg = nativeImage.createFromPath(path.join(__dirname, '../assets', exactAsset));
+    if (!exactImg.isEmpty()) return exactImg;
+  }
+
+  const hiResImg = nativeImage.createFromPath(path.join(__dirname, '../assets/icon_256x256.png'));
+  if (!hiResImg.isEmpty()) {
+    return hiResImg.resize({ width: targetPx, height: targetPx, quality: 'best' });
+  }
+
+  const fallbackIco = nativeImage.createFromPath(path.join(__dirname, '../assets/app_icon.ico'));
+  return fallbackIco.isEmpty()
+    ? fallbackIco
+    : fallbackIco.resize({ width: targetPx, height: targetPx, quality: 'best' });
+}
+
+function refreshWindowsTrayIconIfNeeded() {
+  if (process.platform !== 'win32' || !tray) return;
+  const targetPx = getWindowsTrayIconPixelSize();
+  if (targetPx === lastWindowsTrayPx) return;
+  lastWindowsTrayPx = targetPx;
+  tray.setImage(buildWindowsTrayIcon(targetPx));
+}
+
+function unbindTrayDisplayListeners() {
+  if (trayDisplayMetricsHandler) {
+    screen.removeListener('display-metrics-changed', trayDisplayMetricsHandler);
+    trayDisplayMetricsHandler = null;
+  }
+  if (trayDisplayTopologyHandler) {
+    screen.removeListener('display-added', trayDisplayTopologyHandler);
+    screen.removeListener('display-removed', trayDisplayTopologyHandler);
+    trayDisplayTopologyHandler = null;
+  }
+}
+
 export function createTray() {
-  const iconName =
-    process.platform === 'win32'
-      ? 'app_icon.ico'
-      : process.platform === 'darwin'
-        ? 'trayTemplate.png'
-        : 'icon_32x32.png';
-  const iconPath = path.join(__dirname, '../assets', iconName);
-  let trayIcon = nativeImage.createFromPath(iconPath);
-  // Windows 的 ICO 需要缩到托盘尺寸；macOS/Linux 直接用标准图标。
-  // macOS 使用黑色透明模板，系统会按菜单栏明暗自动反色。
-  if (process.platform === 'win32') trayIcon = trayIcon.resize({ width: 16, height: 16 });
-  if (process.platform === 'darwin') trayIcon.setTemplateImage(true);
+  let trayIcon;
+  if (process.platform === 'win32') {
+    lastWindowsTrayPx = getWindowsTrayIconPixelSize();
+    trayIcon = buildWindowsTrayIcon(lastWindowsTrayPx);
+  } else {
+    const iconName = process.platform === 'darwin' ? 'trayTemplate.png' : 'icon_32x32.png';
+    trayIcon = nativeImage.createFromPath(path.join(__dirname, '../assets', iconName));
+    // macOS 使用黑色透明模板，系统会按菜单栏明暗自动反色。
+    if (process.platform === 'darwin') trayIcon.setTemplateImage(true);
+  }
 
   tray = new Tray(trayIcon);
   tray.setToolTip(t('tray.tooltip'));
 
   if (process.platform === 'win32') {
+    // 切换显示器缩放比或主屏变更时同步刷新托盘图标物理分辨率
+    unbindTrayDisplayListeners();
+    trayDisplayMetricsHandler = (_event, _display, changedMetrics) => {
+      if (Array.isArray(changedMetrics) && changedMetrics.includes('scaleFactor')) {
+        refreshWindowsTrayIconIfNeeded();
+      }
+    };
+    trayDisplayTopologyHandler = () => {
+      refreshWindowsTrayIconIfNeeded();
+    };
+    screen.on('display-metrics-changed', trayDisplayMetricsHandler);
+    screen.on('display-added', trayDisplayTopologyHandler);
+    screen.on('display-removed', trayDisplayTopologyHandler);
+
     // Windows 使用自绘圆角主题菜单替代旧式 Win32 右键菜单；macOS/Linux 保持原生菜单体验
     tray.on('right-click', (_event, bounds) => {
       toggleWindowsTrayMenu(bounds);
@@ -173,6 +238,8 @@ export function createTray() {
 }
 
 export function disposeTray() {
+  unbindTrayDisplayListeners();
+  lastWindowsTrayPx = 0;
   disposeWindowsTrayMenu();
   if (tray) {
     try {
