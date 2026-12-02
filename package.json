@@ -1,7 +1,7 @@
 {
   "name": "dreamisle",
-  "version": "1.0.1",
-  "description": "An offline music player",
+  "version": "1.0.2",
+  "description": "A minimalist, immersive local music player. Leave the clutter behind and focus on the flow of music and visuals.",
   "license": "MIT",
   "author": "Dreamisle-Dev",
   "type": "module",
