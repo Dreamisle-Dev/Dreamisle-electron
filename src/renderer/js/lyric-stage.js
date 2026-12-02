@@ -3,20 +3,10 @@
 
 import { t } from '../../shared/i18n.js';
 import { state } from './state.js';
-import {
-  audio,
-  playlistDrawer,
-  playlistsDrawer,
-  helpOverlayEl,
-} from './dom.js';
+import { audio, playlistDrawer, playlistsDrawer, helpOverlayEl } from './dom.js';
 import { toggleLyricsTranslation } from './lyrics.js';
 import { updatePlayButton } from './playback.js';
-import {
-  closeAlbums,
-  closeOnlineExplore,
-  closeSettings,
-  closeStats,
-} from './lazy-overlays.js';
+import { closeAlbums, closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 import universalLyricParser from '../../shared/universal-lyric-parser.js';
 import { renderWordSpans, updateWordSpansProgress } from '../../shared/lyric-word-dom.js';
 
@@ -154,6 +144,8 @@ let eventsBound = false;
 let astrolabeBuilt = false;
 let currentMode = loadSavedMode();
 let rafId = 0;
+let perfClockTimer = null;
+let openSettleTimer = null;
 let closeCleanupTimer = null;
 let browseResetTimer = null;
 let browseTargetIndex = null;
@@ -197,7 +189,7 @@ function formatLineTime(ms) {
 }
 
 function createFourStarPath(cx, cy, outerR, innerR) {
-  return `M${(cx).toFixed(2)},${(cy - outerR).toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy - innerR).toFixed(2)} L${(cx + outerR).toFixed(2)},${(cy).toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${(cx).toFixed(2)},${(cy + outerR).toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${(cx - outerR).toFixed(2)},${(cy).toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy - innerR).toFixed(2)} Z`;
+  return `M${cx.toFixed(2)},${(cy - outerR).toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy - innerR).toFixed(2)} L${(cx + outerR).toFixed(2)},${cy.toFixed(2)} L${(cx + innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${cx.toFixed(2)},${(cy + outerR).toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy + innerR).toFixed(2)} L${(cx - outerR).toFixed(2)},${cy.toFixed(2)} L${(cx - innerR).toFixed(2)},${(cy - innerR).toFixed(2)} Z`;
 }
 
 // 渲染单个精雕月相徽记（phase: 0新月 .. 4满月 .. 7残月）
@@ -488,6 +480,7 @@ function setMode(mode) {
   clockWheelVel = 0;
 
   if (isLyricStageOpen()) {
+    stopLoop();
     refreshClockPivot();
     const timeSec = Number(audio.currentTime) || 0;
     if (mode === 'clock') {
@@ -497,6 +490,7 @@ function setMode(mode) {
       lastWindowCenter = -9999;
       updateLadderWindow(timeSec * 1000, { immediate: true });
     }
+    startLoop();
   }
 }
 
@@ -616,6 +610,25 @@ function buildStaticLyrics(lines) {
   staticWrapEl.scrollTop = 0;
 }
 
+function isMainLyricsLoading() {
+  if (state.currentIndex === -1) return false;
+  const mainPlaceholder = document.querySelector('#lyricsScroll .lyric-line.placeholder');
+  if (!mainPlaceholder) return false;
+  if (mainPlaceholder.dataset?.placeholderKind === 'loading') return true;
+  return mainPlaceholder.textContent.trim() === t('lyrics.loading');
+}
+
+function updateEmptyNote() {
+  if (!emptyNoteEl) return;
+  if (state.currentIndex === -1) {
+    emptyNoteEl.textContent = t('app.waitingForMusic');
+  } else if (isMainLyricsLoading()) {
+    emptyNoteEl.textContent = t('lyrics.loading');
+  } else {
+    emptyNoteEl.textContent = t('lyrics.noLyrics');
+  }
+}
+
 function syncLyricsSource() {
   if (!overlayEl) return;
   const lines = Array.isArray(state.currentLyrics) ? state.currentLyrics : [];
@@ -629,21 +642,9 @@ function syncLyricsSource() {
     overlayEl.classList.add('is-empty');
     overlayEl.classList.remove('is-static');
     if (introEl) introEl.classList.remove('visible');
-    if (emptyNoteEl) {
-      const loadingText = t('lyrics.loading');
-      const mainPlaceholder = document.querySelector('#lyricsScroll .lyric-line.placeholder');
-      const isLoading =
-        state.currentIndex !== -1 &&
-        mainPlaceholder &&
-        mainPlaceholder.textContent.trim() === loadingText;
-      emptyNoteEl.textContent =
-        state.currentIndex === -1
-          ? t('app.waitingForMusic')
-          : isLoading
-            ? loadingText
-            : t('lyrics.noLyrics');
-    }
+    updateEmptyNote();
     updateWatermarkAndIndex(-1);
+    if (currentMode === 'ladder') stopLoop();
     return;
   }
 
@@ -653,6 +654,7 @@ function syncLyricsSource() {
     if (introEl) introEl.classList.remove('visible');
     buildStaticLyrics(lines);
     updateWatermarkAndIndex(-1);
+    if (currentMode === 'ladder') stopLoop();
     return;
   }
 
@@ -665,6 +667,7 @@ function syncLyricsSource() {
   } else {
     updateLadderWindow(timeMs, { immediate: true });
   }
+  startLoop();
 }
 
 function createLineNode(index, line, initialOffset) {
@@ -718,12 +721,13 @@ function createLineNode(index, line, initialOffset) {
     if (Number.isFinite(line.time)) {
       audio.currentTime = Math.max(0, line.time / 1000);
       if (audio.paused) {
-        audio.play().catch(() => {});
         updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
       }
       const timeMs = audio.currentTime * 1000;
       if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
       else updateLadderWindow(timeMs);
+      startLoop();
     }
   });
 
@@ -734,45 +738,48 @@ function createLineNode(index, line, initialOffset) {
   return { el, textEl, transEl, metaEl, wordSpans, words };
 }
 
-// 测量并缓存单行无旋转时的可见墨迹宽度与高度（只在首次挂载或 resize 时执行，绝不打断已挂载行的动画）
+// 测量并缓存单行无旋转时的可见墨迹宽度与高度（使用 .is-measuring 类禁用过渡；
+// .is-active 变化会切换 .ls-line-foot 显示状态，变化时自动重测 rawH）
 function ensureLineMetrics(index, node) {
-  const cached = lineMetrics.get(index);
-  if (cached) return cached;
-
   const { el, textEl } = node;
+  const isActive = el.classList.contains('is-active');
+  const cached = lineMetrics.get(index);
+  if (cached && cached.isActive === isActive) return cached;
+
   const prevTransform = el.style.transform;
-  const prevTransition = el.style.transition;
-  el.style.transition = 'none';
+  el.classList.add('is-measuring');
   el.style.transform = 'none';
 
-  let inkW = 0;
-  if (textEl && textEl.offsetWidth > 0) {
-    const elRect = textEl.getBoundingClientRect();
-    if (elRect.width > 0) {
-      const range = document.createRange();
-      range.selectNodeContents(textEl);
-      let maxRight = elRect.left;
-      for (const rect of range.getClientRects()) {
-        if (rect.width > 0.5 && rect.right > maxRight) {
-          maxRight = rect.right;
+  let inkW = cached ? cached.inkW : 0;
+  if (!cached || inkW <= 0) {
+    if (textEl && textEl.offsetWidth > 0) {
+      const elRect = textEl.getBoundingClientRect();
+      if (elRect.width > 0) {
+        const range = document.createRange();
+        range.selectNodeContents(textEl);
+        let maxRight = elRect.left;
+        for (const rect of range.getClientRects()) {
+          if (rect.width > 0.5 && rect.right > maxRight) {
+            maxRight = rect.right;
+          }
         }
+        inkW = Math.ceil(maxRight - elRect.left);
       }
-      inkW = Math.ceil(maxRight - elRect.left);
     }
-  }
 
-  if (inkW > 0) {
-    el.style.setProperty('--ink-w', `${inkW}px`);
-  } else {
-    el.style.removeProperty('--ink-w');
+    if (inkW > 0) {
+      el.style.setProperty('--ink-w', `${inkW}px`);
+    } else {
+      el.style.removeProperty('--ink-w');
+    }
   }
 
   const rawH = el.offsetHeight || 72;
 
   el.style.transform = prevTransform;
-  el.style.transition = prevTransition;
+  el.classList.remove('is-measuring');
 
-  const metrics = { inkW, rawH };
+  const metrics = { inkW, rawH, isActive };
   lineMetrics.set(index, metrics);
   return metrics;
 }
@@ -795,7 +802,7 @@ function refreshClockPivot() {
 
 function syncActiveLineProgress(lines, liveIndex, timeMs) {
   const activeNode = liveIndex >= 0 ? lineNodes.get(liveIndex) : null;
-  if (!activeNode) return;
+  if (!activeNode || !activeNode.el.classList.contains('is-active')) return;
 
   const line = lines[liveIndex];
   const nextLine = lines[liveIndex + 1];
@@ -812,10 +819,7 @@ function syncActiveLineProgress(lines, liveIndex, timeMs) {
       : Number.isFinite(audio.duration) && audio.duration * 1000 > startMs
         ? audio.duration * 1000
         : startMs + 4000;
-  const progress = Math.min(
-    1,
-    Math.max(0, (timeMs - startMs) / Math.max(250, endMs - startMs))
-  );
+  const progress = Math.min(1, Math.max(0, (timeMs - startMs) / Math.max(250, endMs - startMs)));
   activeNode.el.style.setProperty('--line-progress', progress.toFixed(4));
 }
 
@@ -880,8 +884,7 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
       const f = Math.exp(-CLOCK_SPRING_OMEGA * dt);
       const nextDisp = (disp + (clockWheelVel + CLOCK_SPRING_OMEGA * disp) * dt) * f;
       clockWheelVel =
-        (clockWheelVel - (clockWheelVel + CLOCK_SPRING_OMEGA * disp) * CLOCK_SPRING_OMEGA * dt) *
-        f;
+        (clockWheelVel - (clockWheelVel + CLOCK_SPRING_OMEGA * disp) * CLOCK_SPRING_OMEGA * dt) * f;
       clockWheelPos = targetIndex + nextDisp;
     } else {
       clockWheelPos = targetIndex;
@@ -904,14 +907,20 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
   let addedAny = false;
   for (let idx = minIdx; idx <= maxIdx; idx++) {
     let node = lineNodes.get(idx);
+    const isActive = idx === targetIndex && idx === liveIndex;
+    const isPreview = idx === targetIndex && idx !== liveIndex;
     if (!node) {
       node = createLineNode(idx, lines[idx], idx - clockWheelPos);
       node.el.classList.remove('entering');
+      node.el.classList.toggle('is-active', isActive);
+      node.el.classList.toggle('is-preview', isPreview);
       canvasEl.appendChild(node.el);
       lineNodes.set(idx, node);
       ensureLineMetrics(idx, node);
       addedAny = true;
-    } else if (!lineMetrics.has(idx)) {
+    } else {
+      node.el.classList.toggle('is-active', isActive);
+      node.el.classList.toggle('is-preview', isPreview);
       ensureLineMetrics(idx, node);
     }
   }
@@ -947,7 +956,7 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
     const deg = angles.get(idx) ?? 0;
     const floatOffset = idx - clockWheelPos;
     const absOffset = Math.abs(floatOffset);
-    const isActive = idx === targetIndex;
+    const isActive = idx === targetIndex && idx === liveIndex;
     const scale = computeScale(floatOffset, 'clock');
     const absDeg = Math.abs(deg);
     const opacity = absDeg >= 58 ? 0 : Math.max(0, 1 - Math.pow(absDeg / 58, 1.28));
@@ -957,7 +966,6 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
     node.el.style.setProperty('--scale', scale.toFixed(4));
     node.el.style.setProperty('--clock-opacity', opacity.toFixed(3));
     node.el.style.setProperty('--clock-blur', `${blurPx.toFixed(2)}px`);
-    node.el.classList.toggle('is-active', isActive);
     if (!isActive) {
       node.el.style.setProperty('--line-progress', '0');
     }
@@ -975,12 +983,13 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
 /* =====================================================================
    云阶模式：动态高度无重叠阶梯排布 + 宽屏右侧「将至」列
    ===================================================================== */
-function applyLadderNodeLayout(node, offset, yPx, isActive) {
+function applyLadderNodeLayout(node, offset, yPx, isActive, isPreview = false) {
   node.el.style.setProperty('--offset', String(offset));
   node.el.style.setProperty('--abs-offset', String(Math.abs(offset)));
   node.el.style.setProperty('--scale', String(computeScale(offset, 'ladder')));
   node.el.style.setProperty('--y', `${Math.round(yPx)}px`);
   node.el.classList.toggle('is-active', isActive);
+  node.el.classList.toggle('is-preview', isPreview);
   if (!isActive) {
     node.el.style.setProperty('--line-progress', '0');
   }
@@ -1047,10 +1056,11 @@ function createUpcomingItem(index, line) {
     if (Number.isFinite(line.time)) {
       audio.currentTime = Math.max(0, line.time / 1000);
       if (audio.paused) {
-        audio.play().catch(() => {});
         updatePlayButton(true);
+        audio.play().catch(() => updatePlayButton(false));
       }
       updateLadderWindow(audio.currentTime * 1000);
+      startLoop();
     }
   });
 
@@ -1168,7 +1178,8 @@ function updateLadderWindow(timeMs, { immediate = false } = {}) {
     const newlyAdded = [];
     for (let idx = minIdx; idx <= maxIdx; idx++) {
       const targetOffset = idx - centerIndex;
-      const isActive = idx === centerIndex;
+      const isActive = idx === centerIndex && idx === liveIndex;
+      const isPreview = idx === centerIndex && idx !== liveIndex;
       let node = lineNodes.get(idx);
 
       if (!node) {
@@ -1179,13 +1190,15 @@ function updateLadderWindow(timeMs, { immediate = false } = {}) {
         node = createLineNode(idx, lines[idx], spawnOffset);
         canvasEl.appendChild(node.el);
         lineNodes.set(idx, node);
-        newlyAdded.push({ idx, node, targetOffset, spawnOffset, isActive });
+        newlyAdded.push({ idx, node, targetOffset, spawnOffset, isActive, isPreview });
       }
     }
 
     for (let idx = minIdx; idx <= maxIdx; idx++) {
       const node = lineNodes.get(idx);
-      if (node) node.el.classList.toggle('is-active', idx === centerIndex);
+      if (!node) continue;
+      node.el.classList.toggle('is-active', idx === centerIndex && idx === liveIndex);
+      node.el.classList.toggle('is-preview', idx === centerIndex && idx !== liveIndex);
     }
 
     const ys = computeLadderYs(centerIndex, minIdx, maxIdx);
@@ -1194,14 +1207,19 @@ function updateLadderWindow(timeMs, { immediate = false } = {}) {
     for (let idx = minIdx; idx <= maxIdx; idx++) {
       const node = lineNodes.get(idx);
       if (!node || newlySet.has(idx)) continue;
-      applyLadderNodeLayout(node, idx - centerIndex, ys.get(idx) ?? 0, idx === centerIndex);
+      applyLadderNodeLayout(
+        node,
+        idx - centerIndex,
+        ys.get(idx) ?? 0,
+        idx === centerIndex && idx === liveIndex,
+        idx === centerIndex && idx !== liveIndex
+      );
     }
 
     if (newlyAdded.length > 0) {
       for (const item of newlyAdded) {
         const targetY = ys.get(item.idx) ?? 0;
-        const spawnShift =
-          !immediate && prevCenter >= 0 ? (item.targetOffset >= 0 ? 72 : -72) : 0;
+        const spawnShift = !immediate && prevCenter >= 0 ? (item.targetOffset >= 0 ? 72 : -72) : 0;
         item.node.el.style.setProperty('--offset', String(item.spawnOffset));
         item.node.el.style.setProperty('--abs-offset', String(Math.abs(item.spawnOffset)));
         item.node.el.style.setProperty('--scale', String(computeScale(item.spawnOffset, 'ladder')));
@@ -1210,7 +1228,13 @@ function updateLadderWindow(timeMs, { immediate = false } = {}) {
       void canvasEl.offsetWidth;
       for (const item of newlyAdded) {
         item.node.el.classList.remove('entering');
-        applyLadderNodeLayout(item.node, item.targetOffset, ys.get(item.idx) ?? 0, item.isActive);
+        applyLadderNodeLayout(
+          item.node,
+          item.targetOffset,
+          ys.get(item.idx) ?? 0,
+          item.isActive,
+          item.isPreview
+        );
       }
     }
 
@@ -1236,8 +1260,63 @@ function handleResize() {
   }
 }
 
+function hasTimedLyrics() {
+  const lines = state.currentLyrics || [];
+  return lines.length > 0 && !lines[0]?.isStatic;
+}
+
+function shouldRunLadderLoop() {
+  return currentMode === 'ladder' && hasTimedLyrics() && !audio.paused;
+}
+
+function schedulePerfClockTick() {
+  if (perfClockTimer || !isLyricStageOpen() || document.hidden) return;
+  const delay = audio.paused ? 1000 : 200;
+  perfClockTimer = setTimeout(() => {
+    perfClockTimer = null;
+    if (!isLyricStageOpen() || document.hidden || currentMode !== 'clock') return;
+    if (!isPerformanceMode()) {
+      startLoop();
+      return;
+    }
+
+    if (
+      state.currentLyrics !== lastRenderedLyricsRef ||
+      state.showLyricsTranslation !== lastRenderedTransState
+    ) {
+      syncLyricsSource();
+    }
+
+    const timeSec = Number(audio.currentTime) || 0;
+    updateClockModeFrame(timeSec * 1000, performance.now());
+    updateAstrolabeHands(timeSec);
+    schedulePerfClockTick();
+  }, delay);
+}
+
 function startLoop() {
-  if (rafId || !isLyricStageOpen() || document.hidden) return;
+  if (!isLyricStageOpen() || document.hidden) return;
+
+  if (currentMode === 'clock' && isPerformanceMode()) {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    schedulePerfClockTick();
+    return;
+  }
+
+  if (perfClockTimer) {
+    clearTimeout(perfClockTimer);
+    perfClockTimer = null;
+  }
+
+  // 云阶模式下暂停或无时轴歌词时无需空跑 60fps rAF
+  if (currentMode === 'ladder' && !shouldRunLadderLoop()) {
+    return;
+  }
+
+  if (rafId) return;
   clockLastFrameMs = performance.now();
   const tick = (nowMs) => {
     rafId = 0;
@@ -1252,13 +1331,22 @@ function startLoop() {
 
     const timeSec = Number(audio.currentTime) || 0;
     if (currentMode === 'clock') {
+      if (isPerformanceMode()) {
+        updateClockModeFrame(timeSec * 1000, nowMs);
+        updateAstrolabeHands(timeSec);
+        schedulePerfClockTick();
+        return;
+      }
       updateClockModeFrame(timeSec * 1000, nowMs);
       updateAstrolabeHands(timeSec);
-    } else {
-      updateLadderWindow(timeSec * 1000);
+      rafId = requestAnimationFrame(tick);
+      return;
     }
 
-    rafId = requestAnimationFrame(tick);
+    updateLadderWindow(timeSec * 1000);
+    if (shouldRunLadderLoop()) {
+      rafId = requestAnimationFrame(tick);
+    }
   };
   rafId = requestAnimationFrame(tick);
 }
@@ -1267,6 +1355,10 @@ function stopLoop() {
   if (rafId) {
     cancelAnimationFrame(rafId);
     rafId = 0;
+  }
+  if (perfClockTimer) {
+    clearTimeout(perfClockTimer);
+    perfClockTimer = null;
   }
 }
 
@@ -1295,6 +1387,7 @@ function stepBrowse(delta) {
   const timeMs = (Number(audio.currentTime) || 0) * 1000;
   if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
   else updateLadderWindow(timeMs);
+  startLoop();
 
   clearTimeout(browseResetTimer);
   browseResetTimer = setTimeout(() => {
@@ -1303,6 +1396,7 @@ function stepBrowse(delta) {
       const curMs = (Number(audio.currentTime) || 0) * 1000;
       if (currentMode === 'clock') updateClockModeFrame(curMs, performance.now());
       else updateLadderWindow(curMs);
+      startLoop();
     }
   }, BROWSE_RESET_MS);
 }
@@ -1322,7 +1416,38 @@ function seekRelativeLine(delta) {
     const timeMs = audio.currentTime * 1000;
     if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
     else updateLadderWindow(timeMs);
+    startLoop();
   }
+}
+
+function scheduleOpenRemeasure() {
+  clearTimeout(openSettleTimer);
+  openSettleTimer = null;
+  if (!overlayEl || isPerformanceMode()) return;
+
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(openSettleTimer);
+    openSettleTimer = null;
+    overlayEl.removeEventListener('transitionend', onEnd);
+    if (!isLyricStageOpen()) return;
+    lineMetrics.clear();
+    refreshClockPivot();
+    const timeMs = (Number(audio.currentTime) || 0) * 1000;
+    if (currentMode === 'clock') {
+      updateClockModeFrame(timeMs, performance.now(), { immediate: true });
+    } else {
+      lastWindowCenter = -9999;
+      updateLadderWindow(timeMs, { immediate: true });
+    }
+  };
+  const onEnd = (e) => {
+    if (e.target === overlayEl && e.propertyName === 'transform') finish();
+  };
+  overlayEl.addEventListener('transitionend', onEnd);
+  openSettleTimer = setTimeout(finish, 320);
 }
 
 export function openLyricStage() {
@@ -1350,6 +1475,7 @@ export function openLyricStage() {
   syncLyricsSource();
   updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
   startLoop();
+  scheduleOpenRemeasure();
 }
 
 export function closeLyricStage() {
@@ -1357,6 +1483,8 @@ export function closeLyricStage() {
 
   stopLoop();
   clearBrowseMode();
+  clearTimeout(openSettleTimer);
+  openSettleTimer = null;
 
   overlayEl.classList.remove('open');
   overlayEl.setAttribute('aria-hidden', 'true');
@@ -1377,11 +1505,19 @@ export function toggleLyricStage() {
   else openLyricStage();
 }
 
+function isInteractiveFocus(el) {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  return Boolean(
+    el.matches?.('button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+  );
+}
+
 export function handleLyricStageKeydown(e) {
   if (!isLyricStageOpen()) return false;
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
 
   if (e.code === 'Tab') {
+    if (e.shiftKey || isInteractiveFocus(document.activeElement)) return false;
     e.preventDefault();
     setMode(currentMode === 'ladder' ? 'clock' : 'ladder');
     return true;
@@ -1451,19 +1587,44 @@ export function bindLyricStageEvents() {
     syncSongMeta();
     syncLyricsSource();
     updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
+    startLoop();
   });
 
   window.addEventListener('dreamisle:lyrics-updated', () => {
     if (!isLyricStageOpen()) return;
     syncLyricsSource();
+    startLoop();
   });
 
   window.addEventListener('dreamisle:language-changed', () => {
     if (!isLyricStageOpen()) return;
     syncSongMeta();
-    if (emptyNoteEl && (state.currentLyrics || []).length === 0) {
-      emptyNoteEl.textContent =
-        state.currentIndex === -1 ? t('app.waitingForMusic') : t('lyrics.noLyrics');
+    if (browseTargetIndex !== null && browsePillEl && browsePillEl.classList.contains('visible')) {
+      const lines = state.currentLyrics || [];
+      browsePillEl.textContent = t('lyricStage.browseHint', {
+        cur: browseTargetIndex + 1,
+        total: lines.length,
+      });
+    }
+    if ((state.currentLyrics || []).length === 0) {
+      updateEmptyNote();
+    }
+  });
+
+  audio.addEventListener('play', () => {
+    if (!isLyricStageOpen()) return;
+    startLoop();
+  });
+
+  audio.addEventListener('pause', () => {
+    if (!isLyricStageOpen()) return;
+    const timeSec = Number(audio.currentTime) || 0;
+    if (currentMode === 'clock') {
+      updateClockModeFrame(timeSec * 1000, performance.now());
+      updateAstrolabeHands(timeSec);
+    } else {
+      updateLadderWindow(timeSec * 1000);
+      stopLoop();
     }
   });
 
@@ -1477,6 +1638,7 @@ export function bindLyricStageEvents() {
     } else {
       updateLadderWindow(timeSec * 1000);
     }
+    startLoop();
   });
 
   document.addEventListener('visibilitychange', () => {

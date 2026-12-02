@@ -10,6 +10,16 @@
 
 const exclusiveControllers = [];
 
+// 模块仍在异步加载时按 Escape，立即取消所有挂起的打开意图，防止加载完成后“诈尸弹窗”
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    for (const ctrl of exclusiveControllers) {
+      ctrl.cancelPendingOpen();
+    }
+  });
+}
+
 function cancelOtherPendingOpens(group, exceptCtrl) {
   for (const ctrl of group) {
     if (ctrl !== exceptCtrl) ctrl.cancelPendingOpen();
@@ -45,7 +55,7 @@ export function createLazyOverlay(
   }
 
   function flushPendingIntent() {
-    if (!mod || !pendingIntent) return;
+    if (!mod || !pendingIntent) return undefined;
     const intent = pendingIntent;
     const args = pendingArgs;
     pendingIntent = null;
@@ -53,8 +63,9 @@ export function createLazyOverlay(
     // 模块刚加载完毕时浮层尚未打开，仅在最新意图仍为 'open' 时才真正打开；
     // 若加载期间已被 close() / cancelPendingOpen() 取消则直接静默丢弃。
     if (intent === 'open') {
-      open(mod, ...args);
+      return open(mod, ...args);
     }
+    return undefined;
   }
 
   const ctrl = {

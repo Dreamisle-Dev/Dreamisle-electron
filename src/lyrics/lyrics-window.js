@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { store, getDesktopLyricsClickThrough, getPerformanceMode } from '../main/store.js';
 import { hardenWebContents } from '../main/security.js';
+import { getMainWindow } from '../main/window.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -21,6 +22,7 @@ let lastSongPath = null;
 let lastPlayback = null;
 let lines = 1; // 1 = 单行，2 = 双行
 let saveBoundsTimer = null;
+let blurTimer = null;
 
 function windowHeight() {
   return lines === 2 ? WINDOW_HEIGHT_DOUBLE : WINDOW_HEIGHT;
@@ -58,9 +60,10 @@ function sanitizeWords(rawWords) {
     const time = Number(w.time);
     const endTime = Number(w.endTime);
     if (!Number.isFinite(time)) continue;
+    const safeTime = Math.max(0, time);
     cleaned.push({
-      time: Math.max(0, time),
-      endTime: Number.isFinite(endTime) ? Math.max(time, endTime) : Math.max(0, time),
+      time: safeTime,
+      endTime: Number.isFinite(endTime) ? Math.max(safeTime, endTime) : safeTime,
       text: w.text,
     });
   }
@@ -84,7 +87,7 @@ export function setLyricsContent(text, secondText = '', words = null, songPath =
 
 export function setDesktopLyricsPlayback(playback) {
   lastPlayback = playback && typeof playback === 'object' ? playback : null;
-  if (isLyricsWindowVisible() && lastPlayback) {
+  if (isLyricsWindowVisible()) {
     lyricsWindow.webContents.send('lyrics:playback', lastPlayback);
   }
 }
@@ -97,7 +100,7 @@ export function setLyricsStyle(style) {
   sendStyle();
 }
 
-// 切换单/双行：保持窗口底边位置不变，避免歌词条向上跳
+// 切换单/双行：保持窗口底边位置不变，避免歌词条向上跳；若贴顶展开则夹回工作区顶部
 export function setLyricsLines(value) {
   lines = value === 2 ? 2 : 1;
   if (!isLyricsWindowVisible()) return;
@@ -106,7 +109,13 @@ export function setLyricsLines(value) {
   const [width, height] = lyricsWindow.getSize();
   const nextHeight = windowHeight();
   if (height !== nextHeight) {
-    lyricsWindow.setBounds({ x, y: y + height - nextHeight, width, height: nextHeight });
+    const display = screen.getDisplayNearestPoint({
+      x: Math.round(x + width / 2),
+      y: Math.round(y + height / 2),
+    });
+    const workArea = display?.workArea || screen.getPrimaryDisplay().workArea;
+    const nextY = Math.max(workArea.y, y + height - nextHeight);
+    lyricsWindow.setBounds({ x, y: nextY, width, height: nextHeight });
   }
   sendStyle();
 }
@@ -132,13 +141,15 @@ function defaultBounds() {
 function savedBounds() {
   const saved = store.get('desktopLyricsBounds');
   if (!saved || typeof saved.x !== 'number' || typeof saved.y !== 'number') return null;
+  if (!Number.isFinite(saved.x) || !Number.isFinite(saved.y)) return null;
 
+  const height = Number.isFinite(saved.height) && saved.height > 0 ? saved.height : windowHeight();
   const visible = screen.getAllDisplays().some((d) => {
     const { workArea } = d;
     return (
       saved.x >= workArea.x - 200 &&
       saved.x <= workArea.x + workArea.width - 100 &&
-      saved.y >= workArea.y - 200 &&
+      saved.y >= workArea.y - Math.floor(height / 2) &&
       saved.y <= workArea.y + workArea.height - 50
     );
   });
@@ -158,13 +169,24 @@ function scheduleBoundsSave() {
 function createLyricsWindow() {
   const saved = savedBounds();
   const height = windowHeight();
-  // 底边对齐：旧版本保存的 bounds 没有 height 字段时按单行高度处理
-  const bounds = saved
-    ? {
-        x: saved.x,
-        y: saved.y + (Number.isFinite(saved.height) ? saved.height : WINDOW_HEIGHT) - height,
-      }
-    : defaultBounds();
+  // 底边对齐：旧版本保存的 bounds 没有 height 字段时按单行高度处理；单行切双行展开时夹回工作区顶部
+  let bounds;
+  if (saved) {
+    const savedHeight =
+      Number.isFinite(saved.height) && saved.height > 0 ? saved.height : WINDOW_HEIGHT;
+    const rawY = saved.y + savedHeight - height;
+    const display = screen.getDisplayNearestPoint({
+      x: Math.round(saved.x + WINDOW_WIDTH / 2),
+      y: Math.round(saved.y + savedHeight / 2),
+    });
+    const workArea = display?.workArea || screen.getPrimaryDisplay().workArea;
+    bounds = {
+      x: saved.x,
+      y: Math.max(workArea.y, rawY),
+    };
+  } else {
+    bounds = defaultBounds();
+  }
 
   lyricsWindow = new BrowserWindow({
     width: WINDOW_WIDTH,
@@ -195,13 +217,21 @@ function createLyricsWindow() {
   // 记录最近一次窗口移动时间：原生拖动进行中不交还焦点，避免打断拖动
   let lastMoveAt = 0;
 
-  // 点击悬浮窗会短暂激活窗口：延迟交还焦点；若拖动已开始则跳过本次交还
+  // 点击悬浮窗会短暂激活窗口：用户已关闭鼠标穿透（显式解锁拖动）时不抢回焦点；
+  // 穿透模式下延迟交还焦点，且一旦开始移动立即取消定时器。
   lyricsWindow.on('focus', () => {
-    setTimeout(() => {
-      if (isLyricsWindowVisible() && Date.now() - lastMoveAt > 150) {
+    if (!getDesktopLyricsClickThrough()) return;
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
+      blurTimer = null;
+      if (
+        isLyricsWindowVisible() &&
+        getDesktopLyricsClickThrough() &&
+        Date.now() - lastMoveAt > 300
+      ) {
         lyricsWindow.blur();
       }
-    }, 120);
+    }, 250);
   });
 
   lyricsWindow.loadFile(lyricsHtmlPath);
@@ -221,11 +251,20 @@ function createLyricsWindow() {
     lyricsWindow.showInactive(); // 显示但不获取焦点
   });
 
+  lyricsWindow.on('will-move', () => {
+    clearTimeout(blurTimer);
+    blurTimer = null;
+    lastMoveAt = Date.now();
+  });
   lyricsWindow.on('move', () => {
+    clearTimeout(blurTimer);
+    blurTimer = null;
     lastMoveAt = Date.now();
     scheduleBoundsSave();
   });
   lyricsWindow.on('closed', () => {
+    clearTimeout(blurTimer);
+    blurTimer = null;
     clearTimeout(saveBoundsTimer);
     lyricsWindow = null;
   });
@@ -236,6 +275,8 @@ function destroyLyricsWindow() {
   const [x, y] = lyricsWindow.getPosition();
   const [, height] = lyricsWindow.getSize();
   store.set('desktopLyricsBounds', { x, y, height });
+  clearTimeout(blurTimer);
+  blurTimer = null;
   clearTimeout(saveBoundsTimer);
   lyricsWindow.destroy();
   lyricsWindow = null;
@@ -250,14 +291,24 @@ export function toggleDesktopLyrics() {
   return true;
 }
 
+function toggleFromHotkey() {
+  const next = toggleDesktopLyrics();
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('desktop-lyrics:changed', next);
+  }
+}
+
 export function registerLyricsHotkey() {
-  const ok = globalShortcut.register(LYRICS_HOTKEY, toggleDesktopLyrics);
+  const ok = globalShortcut.register(LYRICS_HOTKEY, toggleFromHotkey);
   if (!ok) {
     console.warn(`[Dreamisle] 全局快捷键 ${LYRICS_HOTKEY} 注册失败，桌面歌词功能不可用`);
   }
 }
 
 export function disposeLyrics() {
+  clearTimeout(blurTimer);
+  blurTimer = null;
   clearTimeout(saveBoundsTimer);
   destroyLyricsWindow();
   globalShortcut.unregister(LYRICS_HOTKEY);

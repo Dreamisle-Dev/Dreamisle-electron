@@ -80,10 +80,8 @@ export function buildShuffledCycle(
       } else {
         // 尾部残留同歌手（后方已无其他歌手可换）：回插到前方不与左右邻居冲突的空隙
         const itemSong = songs[bag[i]];
-        const removalSafe =
-          i === bag.length - 1 || !conflictsPair(songs[bag[i - 1]], songs[bag[i + 1]]);
         let relocated = false;
-        if (removalSafe) {
+        if (i > 0) {
           for (let k = 0; k < i; k++) {
             const leftConflict =
               k === 0
@@ -158,7 +156,7 @@ export function createShuffleSession({ rng = Math.random, maxHistory = DEFAULT_M
 
   function isValidFor(songs) {
     if (!Array.isArray(songs) || songs.length === 0) return false;
-    if (order.length === 0 || cursor < 0 || cursor >= order.length) return false;
+    if (order.length === 0 || cursor < -1 || cursor >= order.length) return false;
     if (queueLength !== songs.length) return false;
     return true;
   }
@@ -198,9 +196,9 @@ export function createShuffleSession({ rng = Math.random, maxHistory = DEFAULT_M
       return;
     }
     if (currentIndex < 0 || currentIndex >= songs.length) return;
-    if (order[cursor] === currentIndex) return;
+    if (cursor >= 0 && order[cursor] === currentIndex) return;
 
-    const history = order.slice(0, cursor + 1);
+    const history = cursor >= 0 ? order.slice(0, cursor + 1) : [];
     const upcoming = order.slice(cursor + 1).filter((idx) => idx !== currentIndex);
     order = [...history, currentIndex, ...upcoming];
     cursor = history.length;
@@ -288,7 +286,7 @@ export function createShuffleSession({ rng = Math.random, maxHistory = DEFAULT_M
   function isNext(targetIndex) {
     return (
       order.length > 0 &&
-      cursor >= 0 &&
+      cursor >= -1 &&
       cursor + 1 < order.length &&
       order[cursor + 1] === targetIndex
     );
@@ -356,7 +354,7 @@ export function createShuffleSession({ rng = Math.random, maxHistory = DEFAULT_M
     for (let i = order.length - 1; i >= 0; i--) {
       if (order[i] === removedIndex) {
         order.splice(i, 1);
-        if (i <= cursor) cursor = Math.max(0, cursor - 1);
+        if (i <= cursor) cursor = Math.max(-1, cursor - 1);
       } else if (order[i] > removedIndex) {
         order[i] -= 1;
       }
@@ -367,7 +365,7 @@ export function createShuffleSession({ rng = Math.random, maxHistory = DEFAULT_M
     for (let i = order.length - 1; i > 0; i--) {
       if (order[i] === order[i - 1]) {
         order.splice(i, 1);
-        if (i <= cursor) cursor = Math.max(0, cursor - 1);
+        if (i <= cursor) cursor = Math.max(-1, cursor - 1);
       }
     }
     if (order.length === 0) cursor = -1;

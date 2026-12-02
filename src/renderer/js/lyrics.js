@@ -166,6 +166,9 @@ export function resetLyrics(song = null) {
   lyricsRequestToken++;
   clearTimeout(lyricsCoalesceTimer);
   lyricsCoalesceTimer = null;
+  clearTimeout(state.userScrollTimeout);
+  state.userScrollTimeout = null;
+  state.isUserScrolling = false;
   stopKaraokeLoop();
   activeWords = null;
   activeWordSpans = [];
@@ -173,10 +176,34 @@ export function resetLyrics(song = null) {
   state.currentLineIndex = -1;
   state.lyricDoms = [];
   state.lastDesktopText = null;
+  if (btnLyricTranslation) btnLyricTranslation.style.display = 'none';
   pushDesktopLyrics('');
   setMiniLyrics();
   pushTaskbarLyricsDocument(song, []);
   window.dispatchEvent(new Event('dreamisle:lyrics-updated'));
+}
+
+// 校验插件直接返回的歌词行，过滤非法结构/非有限时间戳，避免二分检索和点击跳转产生 NaN
+function normalizePluginLines(rawLines) {
+  if (!Array.isArray(rawLines) || rawLines.length === 0) return [];
+  const cleaned = [];
+  for (const item of rawLines) {
+    if (!item || typeof item !== 'object') continue;
+    const text = typeof item.text === 'string' ? item.text : '';
+    const translation = typeof item.translation === 'string' ? item.translation : '';
+    if (!text && !translation) continue;
+    if (item.isStatic) {
+      cleaned.push({ ...item, text, translation, isStatic: true });
+      continue;
+    }
+    const time = Number(item.time);
+    if (!Number.isFinite(time) || time < 0) continue;
+    cleaned.push({ ...item, time, text, translation });
+  }
+  if (cleaned.length > 1 && !cleaned[0].isStatic) {
+    cleaned.sort((a, b) => a.time - b.time);
+  }
+  return cleaned;
 }
 
 // 向主进程推送任务栏歌词文档（fire-and-forget，不阻塞歌词渲染）
@@ -196,7 +223,7 @@ export async function loadAndRenderLyrics(song, preloadedLrcData = undefined) {
   }
 
   if (lyricsScroll) {
-    lyricsScroll.innerHTML = `<p class="lyric-line placeholder">${t('lyrics.loading')}</p>`;
+    lyricsScroll.innerHTML = `<p class="lyric-line placeholder" data-placeholder-kind="loading">${t('lyrics.loading')}</p>`;
     lyricsScroll.scrollTop = 0;
   }
 
@@ -216,15 +243,21 @@ export async function loadAndRenderLyrics(song, preloadedLrcData = undefined) {
 }
 
 async function fetchAndRenderLyrics(song, token, preloadedLrcData = undefined) {
-  let lrcData =
-    preloadedLrcData !== undefined
-      ? preloadedLrcData
-      : await window.dreamApi.getLyrics(song.path, {
-          title: song.title,
-          artist: song.artist,
-          album: song.album || null,
-          duration: song.duration ?? null,
-        });
+  let lrcData = null;
+  if (preloadedLrcData !== undefined) {
+    lrcData = preloadedLrcData;
+  } else {
+    try {
+      lrcData = await window.dreamApi.getLyrics(song.path, {
+        title: song.title,
+        artist: song.artist,
+        album: song.album || null,
+        duration: song.duration ?? null,
+      });
+    } catch {
+      lrcData = null;
+    }
+  }
   if (token !== lyricsRequestToken) return;
 
   let parsed = { metadata: {}, lines: [] };
@@ -232,7 +265,10 @@ async function fetchAndRenderLyrics(song, token, preloadedLrcData = undefined) {
     if (typeof lrcData === 'object' && lrcData !== null) {
       if (lrcData.pluginLyrics) {
         if (Array.isArray(lrcData.lines) && lrcData.lines.length > 0) {
-          parsed = { metadata: {}, lines: stripCreditLines(lrcData.lines) };
+          parsed = {
+            metadata: {},
+            lines: stripCreditLines(normalizePluginLines(lrcData.lines)),
+          };
         } else if (lrcData.lrc) {
           parsed = parseBilingualLyrics(
             repairMojibakeText(lrcData.lrc),
@@ -263,6 +299,8 @@ async function fetchAndRenderLyrics(song, token, preloadedLrcData = undefined) {
   // 去掉内嵌歌词常见的「歌名 - 歌手」头部；制作信息已在解析阶段剔除
   state.currentLyrics = stripSongHeader(parsed.lines, song, parsed.metadata);
   renderLyricsToDom();
+  // 暂停恢复或异步晚到的歌词加载完成后立即对齐当前播放进度，避免停在顶部未高亮状态
+  syncLyrics(Number(audio.currentTime) || 0);
   // 解析完成后再推完整文档；此时任务栏可从占位（歌名/歌手）切到歌词行
   pushTaskbarLyricsDocument(song, state.currentLyrics);
 }
@@ -352,10 +390,11 @@ export function renderLyricsToDom() {
 
       if (!isStatic) {
         p.onclick = () => {
-          audio.currentTime = line.time / 1000;
+          if (!Number.isFinite(line.time)) return;
+          audio.currentTime = Math.max(0, line.time / 1000);
           if (audio.paused) {
-            audio.play();
             updatePlayButton(true);
+            audio.play().catch(() => updatePlayButton(false));
           }
         };
       } else {
@@ -378,7 +417,7 @@ export function renderLyricsToDom() {
     }
     applyBlurGradient(); // 重渲染后模糊梯度也要补一遍（开关翻译会走到这里）
   } else {
-    lyricsScroll.innerHTML = `<p class="lyric-line placeholder">Dreamisle<br><br>${t('lyrics.noLyrics')}</p>`;
+    lyricsScroll.innerHTML = `<p class="lyric-line placeholder" data-placeholder-kind="empty">Dreamisle<br><br>${t('lyrics.noLyrics')}</p>`;
   }
   window.dispatchEvent(new Event('dreamisle:lyrics-updated'));
 }
@@ -456,13 +495,20 @@ export function syncLyrics(currentTime) {
   }
 }
 
+function syncTranslationButtonMeta() {
+  if (!btnLyricTranslation) return;
+  const titleKey = state.showLyricsTranslation
+    ? 'lyrics.translationHide'
+    : 'lyrics.translationShow';
+  btnLyricTranslation.classList.toggle('active', state.showLyricsTranslation);
+  btnLyricTranslation.dataset.i18nTitle = titleKey;
+  btnLyricTranslation.title = t(titleKey);
+}
+
 // 翻译开关:更新按钮激活态与标题,重渲染歌词
 export function setLyricsTranslationVisible(visible) {
   state.showLyricsTranslation = !!visible;
-  btnLyricTranslation.classList.toggle('active', state.showLyricsTranslation);
-  btnLyricTranslation.title = t(
-    state.showLyricsTranslation ? 'lyrics.translationHide' : 'lyrics.translationShow'
-  );
+  syncTranslationButtonMeta();
   renderLyricsToDom();
   // 翻译开关会影响桌面歌词第二行：翻译或下一句，立即重推
   pushCurrentDesktopLyrics();
@@ -517,12 +563,14 @@ export function pushDesktopLyrics(text, secondText = '', words = null) {
   const key = `${songPath || ''}\u0000${text}\u0000${secondText}\u0000${wordsKey}`;
   if (key === state.lastDesktopText) return;
   state.lastDesktopText = key;
-  window.dreamApi.updateDesktopLyrics({
-    text,
-    secondText,
-    words: normalizedWords,
-    songPath,
-  });
+  Promise.resolve(
+    window.dreamApi.updateDesktopLyrics({
+      text,
+      secondText,
+      words: normalizedWords,
+      songPath,
+    })
+  ).catch(() => {});
 }
 
 // 翻译开关变化后立即重推当前行，让桌面歌词第二行同步切换
@@ -561,17 +609,34 @@ export function bindLyricsEvents() {
     }
   });
 
-  lyricsScroll.addEventListener('wheel', () => {
-    state.isUserScrolling = true;
-    clearTimeout(state.userScrollTimeout);
-    state.userScrollTimeout = setTimeout(() => {
-      state.isUserScrolling = false;
-      if (state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
-        const activeLine = state.lyricDoms[state.currentLineIndex];
-        lyricsScroll.scrollTop =
-          activeLine.offsetTop - lyricsContainer.clientHeight / 2 + activeLine.clientHeight / 2;
+  lyricsScroll.addEventListener(
+    'wheel',
+    () => {
+      state.isUserScrolling = true;
+      clearTimeout(state.userScrollTimeout);
+      state.userScrollTimeout = setTimeout(() => {
+        state.isUserScrolling = false;
+        if (state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
+          const activeLine = state.lyricDoms[state.currentLineIndex];
+          lyricsScroll.scrollTop =
+            activeLine.offsetTop - lyricsContainer.clientHeight / 2 + activeLine.clientHeight / 2;
+        }
+      }, 3000);
+    },
+    { passive: true }
+  );
+
+  window.addEventListener('dreamisle:language-changed', () => {
+    syncTranslationButtonMeta();
+    if (lyricsScroll && state.currentLyrics.length === 0) {
+      const placeholder = lyricsScroll.querySelector('.lyric-line.placeholder');
+      const kind = placeholder?.dataset?.placeholderKind;
+      if (kind === 'loading') {
+        placeholder.textContent = t('lyrics.loading');
+      } else if (kind === 'empty') {
+        placeholder.innerHTML = `Dreamisle<br><br>${t('lyrics.noLyrics')}`;
       }
-    }, 3000);
+    }
   });
 
   // 窗口尺寸变化时重测激活行溢出(滚动距离与容器宽度相关)

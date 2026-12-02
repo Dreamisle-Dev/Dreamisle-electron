@@ -35,8 +35,8 @@
     const next = typeof url === 'string' && url.length > 0 ? url : '';
     if (next === lastCoverUrl) return;
     lastCoverUrl = next;
+    coverWrapEl.classList.remove('has-cover');
     if (!next) {
-      coverWrapEl.classList.remove('has-cover');
       coverImgEl.removeAttribute('src');
       return;
     }
@@ -44,7 +44,10 @@
       if (lastCoverUrl === next) coverWrapEl.classList.add('has-cover');
     };
     coverImgEl.onerror = () => {
-      if (lastCoverUrl === next) coverWrapEl.classList.remove('has-cover');
+      if (lastCoverUrl === next) {
+        lastCoverUrl = null;
+        coverWrapEl.classList.remove('has-cover');
+      }
     };
     coverImgEl.src = next;
   }
@@ -137,7 +140,7 @@
       e.preventDefault();
       const idx = items.indexOf(document.activeElement);
       const next =
-        e.key === 'ArrowDown' ? (idx + 1) % items.length : (idx - 1 + items.length) % items.length;
+        e.key === 'ArrowDown' ? (idx + 1) % items.length : idx <= 0 ? items.length - 1 : idx - 1;
       items[next].focus();
     }
   });

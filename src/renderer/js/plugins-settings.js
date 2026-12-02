@@ -4,6 +4,30 @@ import { state } from './state.js';
 import { escapeHtml, showSyncToast } from './helpers.js';
 
 const QR_POLL_INTERVAL_MS = 2000;
+const ALLOWED_PLUGIN_STATUSES = new Set([
+  'running',
+  'starting',
+  'stopped',
+  'crashed',
+  'invalid',
+  'disabled',
+]);
+const ALLOWED_LOG_LEVELS = new Set(['info', 'warn', 'error', 'debug']);
+const SAFE_QR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+
+function safePluginStatus(status) {
+  return ALLOWED_PLUGIN_STATUSES.has(status) ? status : 'stopped';
+}
+
+function safeLogLevel(level) {
+  return ALLOWED_LOG_LEVELS.has(level) ? level : 'info';
+}
+
+function sanitizeQrDataUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  return SAFE_QR_DATA_URL_RE.test(trimmed) ? trimmed : '';
+}
 
 let bound = false;
 // 记录每个插件当前展开的子面板：'config' | 'auth' | 'logs' | null
@@ -13,10 +37,26 @@ const uninstallConfirmTimers = new Map();
 // 扫码登录轮询会话（一次最多一个活跃轮询，关闭面板或设置页时立即清理）
 let activeQrSession = null;
 let qrFlowSeq = 0;
-let subpanelSeq = 0;
+let subpanelEpoch = 0;
+const subpanelSeqByPlugin = new Map();
 let pluginListRefreshSeq = 0;
 // 记录上一次渲染的插件摘要，避免状态从 starting->running 过程中对子面板产生循环 IPC 反馈
 let lastPluginStatusById = new Map();
+
+function nextPluginSubpanelSeq(pluginId) {
+  const next = (subpanelSeqByPlugin.get(pluginId) || 0) + 1;
+  subpanelSeqByPlugin.set(pluginId, next);
+  return next;
+}
+
+function isSubpanelCurrent(pluginId, seq, epoch, container) {
+  return (
+    epoch === subpanelEpoch &&
+    seq === subpanelSeqByPlugin.get(pluginId) &&
+    Boolean(container && container.isConnected) &&
+    isSettingsOverlayOpen()
+  );
+}
 
 function isSettingsOverlayOpen() {
   const overlay = getEl('settingsOverlay');
@@ -66,7 +106,7 @@ function closeAllPluginSelects(except = null) {
 }
 
 export function cleanupPluginSettingsOnClose() {
-  subpanelSeq++;
+  subpanelEpoch++;
   pluginListRefreshSeq++;
   stopQrPolling();
   closeAllPluginSelects();
@@ -117,29 +157,70 @@ function renderPluginList(plugins = state.plugins || []) {
   lastPluginStatusById = new Map(plugins.map((p) => [p.id, p.status]));
   renderPluginsSummary(plugins);
 
+  // 收集当前已经展开的 config / auth 子面板，刷新列表时原地保留用户输入与扫码轮询
+  const preservedSubpanels = new Map();
+  for (const cardEl of listEl.querySelectorAll('.plugin-card')) {
+    const pid = cardEl.dataset.pluginId;
+    const subEl = cardEl.querySelector('.plugin-subpanel');
+    const mountedMode = subEl?.dataset?.subpanelMode || '';
+    if (pid && subEl && (mountedMode === 'config' || mountedMode === 'auth')) {
+      preservedSubpanels.set(pid, { mode: mountedMode, el: subEl });
+    }
+  }
+
+  const pluginById = new Map(plugins.map((p) => [p.id, p]));
+  // 清理已不存在或失去 config / auth 能力的展开子面板（如插件崩溃/停用），避免残留无法关闭的孤儿面板
+  for (const [pid, mode] of Array.from(expandedPanelByPlugin.entries())) {
+    const plugin = pluginById.get(pid);
+    if (!plugin || plugin.invalid) {
+      if (activeQrSession?.pluginId === pid) stopQrPolling();
+      expandedPanelByPlugin.delete(pid);
+      preservedSubpanels.delete(pid);
+      continue;
+    }
+    const hasConfig =
+      Array.isArray(plugin.manifest?.configSchema) && plugin.manifest.configSchema.length > 0;
+    const hasAuth = Boolean(
+      plugin.authMeta?.supported && plugin.enabled && plugin.status === 'running'
+    );
+    if ((mode === 'auth' && !hasAuth) || (mode === 'config' && !hasConfig)) {
+      if (activeQrSession?.pluginId === pid) stopQrPolling();
+      expandedPanelByPlugin.delete(pid);
+      preservedSubpanels.delete(pid);
+    }
+  }
+
   if (plugins.length === 0) {
+    stopQrPolling();
     listEl.replaceChildren();
     if (emptyEl) emptyEl.hidden = false;
     return;
   }
   if (emptyEl) emptyEl.hidden = true;
 
+  const toPopulate = [];
   const frag = document.createDocumentFragment();
   for (const plugin of plugins) {
     const card = buildPluginCard(plugin);
+    const activeSub = expandedPanelByPlugin.get(plugin.id) || null;
+    const preserved = preservedSubpanels.get(plugin.id);
+    if (activeSub && preserved && preserved.mode === activeSub) {
+      const placeholder = card.querySelector('.plugin-subpanel');
+      if (placeholder) {
+        preserved.el.hidden = false;
+        placeholder.replaceWith(preserved.el);
+      }
+    } else if (activeSub) {
+      const sub = card.querySelector('.plugin-subpanel');
+      if (sub) toPopulate.push({ plugin, mode: activeSub, sub });
+    }
     frag.appendChild(card);
   }
   listEl.replaceChildren(frag);
 
-  // 如果之前有插件保持展开态，重新渲染后立即填充其子面板内容
-  const renderSeq = ++subpanelSeq;
-  for (const plugin of plugins) {
-    const mode = expandedPanelByPlugin.get(plugin.id);
-    if (!mode) continue;
-    const sub = listEl.querySelector(
-      `.plugin-card[data-plugin-id="${CSS.escape(plugin.id)}"] .plugin-subpanel`
-    );
-    if (sub) populateSubpanel(plugin, mode, sub, renderSeq);
+  // 仅对未保留（新建或日志类）的展开子面板重新加载内容
+  for (const { plugin, mode, sub } of toPopulate) {
+    populateSubpanel(plugin, mode, sub);
   }
 }
 
@@ -156,7 +237,8 @@ function buildPluginCard(plugin) {
     configSchema: [],
   };
 
-  const statusKey = `plugins.status.${plugin.status || 'stopped'}`;
+  const normalizedStatus = safePluginStatus(plugin.status);
+  const statusKey = `plugins.status.${normalizedStatus}`;
   const statusLabel = t(statusKey);
   const capsHtml = (manifest.capabilities || [])
     .map((cap) => `<span class="plugin-cap-pill">${escapeHtml(t(`plugins.cap.${cap}`))}</span>`)
@@ -186,7 +268,7 @@ function buildPluginCard(plugin) {
         <div class="plugin-card-title-row">
           <span class="plugin-card-name">${escapeHtml(manifest.name || plugin.id)}</span>
           <span class="plugin-card-ver">v${escapeHtml(manifest.version || '0.0.0')}</span>
-          <span class="plugin-status-pill is-${escapeHtml(plugin.status || 'stopped')}">${escapeHtml(statusLabel)}</span>
+          <span class="plugin-status-pill is-${normalizedStatus}">${escapeHtml(statusLabel)}</span>
         </div>
         <div class="plugin-card-sub">
           ${manifest.author ? `<span class="plugin-card-author">${escapeHtml(manifest.author)}</span>` : ''}
@@ -238,26 +320,29 @@ function buildPluginCard(plugin) {
   return card;
 }
 
-async function populateSubpanel(plugin, mode, container, seq = subpanelSeq) {
+async function populateSubpanel(plugin, mode, container) {
+  const seq = nextPluginSubpanelSeq(plugin.id);
+  const epoch = subpanelEpoch;
   container.hidden = false;
+  container.dataset.subpanelMode = mode;
   container.innerHTML = `<div class="plugin-sub-loading">${escapeHtml(t('online.loading'))}</div>`;
 
   if (mode === 'config') {
-    await renderConfigSubpanel(plugin, container, seq);
+    await renderConfigSubpanel(plugin, container, seq, epoch);
   } else if (mode === 'auth') {
-    await renderAuthSubpanel(plugin, container, seq);
+    await renderAuthSubpanel(plugin, container, seq, epoch);
   } else if (mode === 'logs') {
-    await renderLogsSubpanel(plugin, container, seq);
+    await renderLogsSubpanel(plugin, container, seq, epoch);
   }
 }
 
-async function renderConfigSubpanel(plugin, container, seq = subpanelSeq) {
+async function renderConfigSubpanel(plugin, container, seq, epoch = subpanelEpoch) {
   const schema = plugin.manifest?.configSchema || [];
   let data = { values: {}, secretSet: {} };
   try {
     data = (await window.dreamApi.plugins.getConfig(plugin.id)) || data;
   } catch {}
-  if (seq !== subpanelSeq || !container.isConnected || !isSettingsOverlayOpen()) return;
+  if (!isSubpanelCurrent(plugin.id, seq, epoch, container)) return;
 
   const form = document.createElement('form');
   form.className = 'plugin-config-form';
@@ -440,6 +525,7 @@ async function renderConfigSubpanel(plugin, container, seq = subpanelSeq) {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (saveBtn.disabled) return;
     const payload = {};
     for (const key of clearedSecrets) payload[key] = null;
 
@@ -452,7 +538,7 @@ async function renderConfigSubpanel(plugin, container, seq = subpanelSeq) {
       } else if (type === 'select') {
         payload[key] = el.dataset.value ?? el.value ?? '';
       } else if (type === 'number') {
-        if (el.value !== '') payload[key] = Number(el.value);
+        payload[key] = el.value === '' ? null : Number(el.value);
       } else if (isSecret) {
         if (el.value.length > 0) payload[key] = el.value;
       } else {
@@ -468,10 +554,12 @@ async function renderConfigSubpanel(plugin, container, seq = subpanelSeq) {
       } else {
         showSyncToast(t('plugins.configSaved'));
         notifyPluginDataChanged(plugin.id);
-        if (seq === subpanelSeq && container.isConnected && isSettingsOverlayOpen()) {
-          await renderConfigSubpanel(plugin, container, seq);
+        if (isSubpanelCurrent(plugin.id, seq, epoch, container)) {
+          await renderConfigSubpanel(plugin, container, seq, epoch);
         }
       }
+    } catch (err) {
+      showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
     } finally {
       saveBtn.disabled = false;
     }
@@ -480,7 +568,7 @@ async function renderConfigSubpanel(plugin, container, seq = subpanelSeq) {
   container.replaceChildren(form);
 }
 
-async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
+async function renderAuthSubpanel(plugin, container, seq, epoch = subpanelEpoch) {
   stopQrPolling();
   const wrap = document.createElement('div');
   wrap.className = 'plugin-auth-panel';
@@ -489,14 +577,25 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
   if (plugin.status !== 'running') {
     const statusLine = document.createElement('div');
     statusLine.className = 'plugin-auth-status';
-    statusLine.textContent = t(`plugins.status.${plugin.status || 'stopped'}`);
+    statusLine.textContent = t(`plugins.status.${safePluginStatus(plugin.status)}`);
     wrap.appendChild(statusLine);
     container.replaceChildren(wrap);
     return;
   }
 
-  const accRes = await window.dreamApi.plugins.authGetAccount(plugin.id);
-  if (seq !== subpanelSeq || !container.isConnected || !isSettingsOverlayOpen()) return;
+  let accRes = null;
+  try {
+    accRes = await window.dreamApi.plugins.authGetAccount(plugin.id);
+  } catch (err) {
+    if (!isSubpanelCurrent(plugin.id, seq, epoch, container)) return;
+    const errEl = document.createElement('div');
+    errEl.className = 'plugin-card-error';
+    errEl.textContent = formatErrorMessage(err);
+    wrap.appendChild(errEl);
+    container.replaceChildren(wrap);
+    return;
+  }
+  if (!isSubpanelCurrent(plugin.id, seq, epoch, container)) return;
   const account = accRes?.ok ? accRes.data : null;
 
   if (account?.loggedIn) {
@@ -515,18 +614,21 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
     `;
     const logoutBtn = info.querySelector('[data-role="auth-logout"]');
     logoutBtn.onclick = async () => {
+      if (logoutBtn.disabled) return;
       logoutBtn.disabled = true;
       try {
         const res = await window.dreamApi.plugins.authLogout(plugin.id);
         if (res?.ok) {
           showSyncToast(t('plugins.authLogoutSuccess'));
           notifyPluginDataChanged(plugin.id);
-          if (seq === subpanelSeq && container.isConnected && isSettingsOverlayOpen()) {
-            await renderAuthSubpanel(plugin, container, seq);
+          if (isSubpanelCurrent(plugin.id, seq, epoch, container)) {
+            await renderAuthSubpanel(plugin, container, seq, epoch);
           }
         } else {
           showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
         }
+      } catch (err) {
+        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
       } finally {
         logoutBtn.disabled = false;
       }
@@ -558,21 +660,30 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
     qrBody.hidden = true;
 
     const startQrFlow = async () => {
+      if (startQrBtn.disabled) return;
       stopQrPolling();
       const myQrSeq = ++qrFlowSeq;
       startQrBtn.disabled = true;
       qrBody.hidden = false;
       qrBody.innerHTML = `<div class="plugin-sub-loading">${escapeHtml(t('online.loading'))}</div>`;
 
-      const res = await window.dreamApi.plugins.authQrStart(plugin.id);
-      startQrBtn.disabled = false;
+      let res = null;
+      try {
+        res = await window.dreamApi.plugins.authQrStart(plugin.id);
+      } catch (err) {
+        if (myQrSeq === qrFlowSeq && isSubpanelCurrent(plugin.id, seq, epoch, container)) {
+          qrBody.innerHTML = `<div class="plugin-card-error">${escapeHtml(
+            formatErrorMessage(err)
+          )}</div>`;
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
+        }
+        return;
+      } finally {
+        startQrBtn.disabled = false;
+      }
+
       // 等待二维码期间若关闭设置页、切走面板或重新发起扫码，必须放弃建立轮询防止僵尸定时器泄漏
-      if (
-        myQrSeq !== qrFlowSeq ||
-        seq !== subpanelSeq ||
-        !container.isConnected ||
-        !isSettingsOverlayOpen()
-      ) {
+      if (myQrSeq !== qrFlowSeq || !isSubpanelCurrent(plugin.id, seq, epoch, container)) {
         return;
       }
       if (!res?.ok || !res.data?.key) {
@@ -583,13 +694,14 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
       }
 
       const { key, qrDataUrl, qrText, tip } = res.data;
+      const safeQrDataUrl = sanitizeQrDataUrl(qrDataUrl);
       qrBody.innerHTML = `
         ${
-          qrDataUrl
-            ? `<img class="plugin-qr-img" src="${escapeHtml(qrDataUrl)}" alt="QR Code" />`
+          safeQrDataUrl
+            ? `<img class="plugin-qr-img" src="${escapeHtml(safeQrDataUrl)}" alt="QR Code" />`
             : ''
         }
-        ${qrText && !qrDataUrl ? `<code class="plugin-qr-text">${escapeHtml(qrText)}</code>` : ''}
+        ${qrText && !safeQrDataUrl ? `<code class="plugin-qr-text">${escapeHtml(qrText)}</code>` : ''}
         <div class="plugin-qr-tip" data-role="qr-tip">${escapeHtml(
           tip || t('plugins.authQrWaiting')
         )}</div>
@@ -608,8 +720,7 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
         if (
           !activeQrSession ||
           activeQrSession.key !== key ||
-          !container.isConnected ||
-          !isSettingsOverlayOpen()
+          !isSubpanelCurrent(plugin.id, seq, epoch, container)
         ) {
           stopQrPolling();
           return;
@@ -620,8 +731,7 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
           if (
             !activeQrSession ||
             activeQrSession.key !== key ||
-            !container.isConnected ||
-            !isSettingsOverlayOpen()
+            !isSubpanelCurrent(plugin.id, seq, epoch, container)
           ) {
             return;
           }
@@ -637,7 +747,13 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
             stopQrPolling();
             showSyncToast(t('plugins.authLoginSuccess'));
             notifyPluginDataChanged(plugin.id);
-            await renderAuthSubpanel(plugin, container, seq);
+            await renderAuthSubpanel(plugin, container, seq, epoch);
+          }
+        } catch (err) {
+          if (activeQrSession?.key === key) {
+            stopQrPolling();
+            if (tipEl) tipEl.textContent = formatErrorMessage(err);
+            if (retryBtn) retryBtn.hidden = false;
           }
         } finally {
           pollInFlight = false;
@@ -688,6 +804,7 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (submitBtn.disabled) return;
       const values = {};
       form.querySelectorAll('[data-auth-key]').forEach((el) => {
         values[el.dataset.authKey] = el.value;
@@ -698,12 +815,14 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
         if (res?.ok && res.data?.loggedIn) {
           showSyncToast(t('plugins.authLoginSuccess'));
           notifyPluginDataChanged(plugin.id);
-          if (seq === subpanelSeq && container.isConnected && isSettingsOverlayOpen()) {
-            await renderAuthSubpanel(plugin, container, seq);
+          if (isSubpanelCurrent(plugin.id, seq, epoch, container)) {
+            await renderAuthSubpanel(plugin, container, seq, epoch);
           }
         } else {
           showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
         }
+      } catch (err) {
+        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
       } finally {
         submitBtn.disabled = false;
       }
@@ -715,9 +834,18 @@ async function renderAuthSubpanel(plugin, container, seq = subpanelSeq) {
   container.replaceChildren(wrap);
 }
 
-async function renderLogsSubpanel(plugin, container, seq = subpanelSeq) {
-  const logs = (await window.dreamApi.plugins.getLogs(plugin.id)) || [];
-  if (seq !== subpanelSeq || !container.isConnected || !isSettingsOverlayOpen()) return;
+async function renderLogsSubpanel(plugin, container, seq, epoch = subpanelEpoch) {
+  let logs = [];
+  try {
+    logs = (await window.dreamApi.plugins.getLogs(plugin.id)) || [];
+  } catch (err) {
+    if (!isSubpanelCurrent(plugin.id, seq, epoch, container)) return;
+    container.innerHTML = `<div class="plugin-card-error">${escapeHtml(
+      formatErrorMessage(err)
+    )}</div>`;
+    return;
+  }
+  if (!isSubpanelCurrent(plugin.id, seq, epoch, container)) return;
   if (logs.length === 0) {
     container.innerHTML = `<div class="plugin-logs-empty">${escapeHtml(
       t('plugins.logsEmpty')
@@ -729,14 +857,15 @@ async function renderLogsSubpanel(plugin, container, seq = subpanelSeq) {
   pre.className = 'plugin-logs-list';
   const frag = document.createDocumentFragment();
   for (const entry of logs.slice(-50)) {
+    const level = safeLogLevel(entry.level);
     const line = document.createElement('div');
-    line.className = `plugin-log-line is-${entry.level || 'info'}`;
+    line.className = `plugin-log-line is-${level}`;
     const d = new Date(entry.ts || Date.now());
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
     const ss = String(d.getSeconds()).padStart(2, '0');
     const metaStr = entry.meta ? ` ${entry.meta}` : '';
-    line.textContent = `[${hh}:${mm}:${ss}] [${String(entry.level || 'info').toUpperCase()}] ${entry.message}${metaStr}`;
+    line.textContent = `[${hh}:${mm}:${ss}] [${level.toUpperCase()}] ${entry.message}${metaStr}`;
     frag.appendChild(line);
   }
   pre.appendChild(frag);
@@ -768,14 +897,22 @@ export function bindPluginSettingsEvents() {
   const btnInstallFolder = getEl('btnPluginInstallFolder');
   if (btnInstallFolder) {
     btnInstallFolder.addEventListener('click', async () => {
-      const res = await window.dreamApi.plugins.installFolder();
-      if (!res || res.canceled) return;
-      if (res.ok && res.data?.installed) {
-        if (Array.isArray(res.data.plugins)) state.plugins = res.data.plugins;
-        showSyncToast(t('plugins.installedOk', { name: res.data.installed.name }));
-        renderPluginList(state.plugins);
-      } else {
-        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+      if (btnInstallFolder.disabled) return;
+      btnInstallFolder.disabled = true;
+      try {
+        const res = await window.dreamApi.plugins.installFolder();
+        if (!res || res.canceled) return;
+        if (res.ok && res.data?.installed) {
+          if (Array.isArray(res.data.plugins)) state.plugins = res.data.plugins;
+          showSyncToast(t('plugins.installedOk', { name: res.data.installed.name }));
+          renderPluginList(state.plugins);
+        } else {
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+        }
+      } catch (err) {
+        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
+      } finally {
+        btnInstallFolder.disabled = false;
       }
     });
   }
@@ -783,14 +920,22 @@ export function bindPluginSettingsEvents() {
   const btnInstallZip = getEl('btnPluginInstallZip');
   if (btnInstallZip) {
     btnInstallZip.addEventListener('click', async () => {
-      const res = await window.dreamApi.plugins.installZip();
-      if (!res || res.canceled) return;
-      if (res.ok && res.data?.installed) {
-        if (Array.isArray(res.data.plugins)) state.plugins = res.data.plugins;
-        showSyncToast(t('plugins.installedOk', { name: res.data.installed.name }));
-        renderPluginList(state.plugins);
-      } else {
-        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+      if (btnInstallZip.disabled) return;
+      btnInstallZip.disabled = true;
+      try {
+        const res = await window.dreamApi.plugins.installZip();
+        if (!res || res.canceled) return;
+        if (res.ok && res.data?.installed) {
+          if (Array.isArray(res.data.plugins)) state.plugins = res.data.plugins;
+          showSyncToast(t('plugins.installedOk', { name: res.data.installed.name }));
+          renderPluginList(state.plugins);
+        } else {
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+        }
+      } catch (err) {
+        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
+      } finally {
+        btnInstallZip.disabled = false;
       }
     });
   }
@@ -805,11 +950,14 @@ export function bindPluginSettingsEvents() {
   const btnRefresh = getEl('btnPluginRefresh');
   if (btnRefresh) {
     btnRefresh.addEventListener('click', async () => {
+      if (btnRefresh.disabled) return;
       btnRefresh.disabled = true;
       try {
         const list = await window.dreamApi.plugins.refresh();
         if (Array.isArray(list)) state.plugins = list;
         renderPluginList(state.plugins);
+      } catch (err) {
+        showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
       } finally {
         btnRefresh.disabled = false;
       }
@@ -830,7 +978,7 @@ export function bindPluginSettingsEvents() {
       const role = btn.dataset.role;
 
       if (role === 'toggle-enable') {
-        if (plugin.invalid) return;
+        if (plugin.invalid || btn.disabled) return;
         const next = !plugin.enabled;
         btn.disabled = true;
         try {
@@ -845,6 +993,8 @@ export function bindPluginSettingsEvents() {
             expandedPanelByPlugin.delete(pluginId);
           }
           renderPluginList(state.plugins);
+        } catch (err) {
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
         } finally {
           btn.disabled = false;
         }
@@ -852,6 +1002,7 @@ export function bindPluginSettingsEvents() {
       }
 
       if (role === 'restart') {
+        if (btn.disabled) return;
         if (activeQrSession?.pluginId === pluginId) stopQrPolling();
         btn.disabled = true;
         try {
@@ -863,6 +1014,8 @@ export function bindPluginSettingsEvents() {
             showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
           }
           renderPluginList(state.plugins);
+        } catch (err) {
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
         } finally {
           btn.disabled = false;
         }
@@ -870,20 +1023,28 @@ export function bindPluginSettingsEvents() {
       }
 
       if (role === 'uninstall') {
+        if (btn.disabled) return;
         if (btn.classList.contains('confirm-danger')) {
           clearTimeout(uninstallConfirmTimers.get(pluginId));
           uninstallConfirmTimers.delete(pluginId);
           expandedPanelByPlugin.delete(pluginId);
+          nextPluginSubpanelSeq(pluginId);
           if (activeQrSession?.pluginId === pluginId) stopQrPolling();
           btn.disabled = true;
-          const res = await window.dreamApi.plugins.uninstall(pluginId);
-          if (res?.ok) {
-            if (Array.isArray(res.data)) state.plugins = res.data;
-            showSyncToast(t('plugins.uninstalledOk'));
-          } else {
-            showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+          try {
+            const res = await window.dreamApi.plugins.uninstall(pluginId);
+            if (res?.ok) {
+              if (Array.isArray(res.data)) state.plugins = res.data;
+              showSyncToast(t('plugins.uninstalledOk'));
+            } else {
+              showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res?.error) }));
+            }
+            renderPluginList(state.plugins);
+          } catch (err) {
+            showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
+          } finally {
+            btn.disabled = false;
           }
-          renderPluginList(state.plugins);
         } else {
           btn.classList.add('confirm-danger');
           btn.textContent = t('plugins.confirmUninstall');
@@ -904,13 +1065,15 @@ export function bindPluginSettingsEvents() {
 
       if (role === 'run-command') {
         const commandId = btn.dataset.commandId;
-        if (!commandId) return;
+        if (!commandId || btn.disabled) return;
         btn.disabled = true;
         try {
           const res = await window.dreamApi.plugins.invokeCommand(pluginId, commandId);
           if (res && !res.ok) {
             showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(res.error) }));
           }
+        } catch (err) {
+          showSyncToast(t('plugins.actionFailed', { msg: formatErrorMessage(err) }));
         } finally {
           btn.disabled = false;
         }
@@ -920,6 +1083,7 @@ export function bindPluginSettingsEvents() {
       if (role === 'panel-config' || role === 'panel-auth' || role === 'panel-logs') {
         const nextMode = role.replace('panel-', '');
         const prevMode = expandedPanelByPlugin.get(pluginId) || null;
+        nextPluginSubpanelSeq(pluginId);
         if (prevMode === nextMode) {
           if (prevMode === 'auth') stopQrPolling();
           expandedPanelByPlugin.delete(pluginId);

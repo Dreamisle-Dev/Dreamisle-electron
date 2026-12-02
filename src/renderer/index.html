@@ -37,6 +37,7 @@
       </div>
       <div class="titlebar-controls" id="windowControls">
         <button
+          type="button"
           class="titlebar-btn"
           id="btnFullscreen"
           title="进入全屏 (F11)"
@@ -72,6 +73,7 @@
           </svg>
         </button>
         <button
+          type="button"
           class="titlebar-btn"
           id="btnTitleSettings"
           title="设置 (Ctrl+,)"
@@ -94,12 +96,24 @@
             ></path>
           </svg>
         </button>
-        <button class="titlebar-btn" id="btnMin" title="最小化" data-i18n-title="titlebar.minimize">
+        <button
+          type="button"
+          class="titlebar-btn"
+          id="btnMin"
+          title="最小化"
+          data-i18n-title="titlebar.minimize"
+        >
           <svg width="10" height="10" viewBox="0 0 10 1">
             <rect width="10" height="1" fill="currentColor" />
           </svg>
         </button>
-        <button class="titlebar-btn" id="btnMax" title="最大化" data-i18n-title="titlebar.maximize">
+        <button
+          type="button"
+          class="titlebar-btn"
+          id="btnMax"
+          title="最大化"
+          data-i18n-title="titlebar.maximize"
+        >
           <svg width="10" height="10" viewBox="0 0 10 10">
             <rect
               width="8"
@@ -113,6 +127,7 @@
           </svg>
         </button>
         <button
+          type="button"
           class="titlebar-btn btn-close"
           id="btnClose"
           title="关闭"
@@ -144,7 +159,7 @@
            是盘面的兄弟节点，只转盘面会变成「盘在转但封面钉住」。 -->
       <div class="album-art-container" id="coverContainer">
         <div class="cover-disc"></div>
-        <img id="coverImg" class="cover-img" src="" style="display: none" />
+        <img id="coverImg" class="cover-img" alt="" style="display: none" />
         <div id="defaultCover" class="default-cover">
           <svg
             width="80"
@@ -179,15 +194,18 @@
         <div class="lyrics-scroll" id="lyricsScroll">
           <p class="lyric-line placeholder" data-i18n="lyrics.noLyricsShort">暂无歌词</p>
         </div>
-        <button
-          class="lyric-translation-toggle active"
-          id="btnLyricTranslation"
-          data-i18n-title="lyrics.translationHide"
-          title="关闭歌词翻译"
-        >
-          译
-        </button>
       </div>
+
+      <!-- 翻译开关独立挂在 .app-container 下：主界面与 F6 沉浸歌词舞台共用，避免被 .lyrics-container 一并隐藏 -->
+      <button
+        type="button"
+        class="lyric-translation-toggle active"
+        id="btnLyricTranslation"
+        data-i18n-title="lyrics.translationHide"
+        title="关闭歌词翻译"
+      >
+        译
+      </button>
 
       <!-- 专辑 Cover Flow 舞台：位于 .app-container 内、.player-bar 下层，与主界面共享同一片 .ambient-bg 光场，且允许播放条正常自动隐藏 -->
       <div class="albums-overlay" id="albumsOverlay" aria-hidden="true">
@@ -649,14 +667,8 @@
 
               <!-- 第 3 层：魔法六芒星阵与炼金几何（缓慢逆旋） -->
               <g class="ls-astro-seal" id="lsAstroSeal">
-                <polygon
-                  class="ls-astro-hex-tri"
-                  points="0,-136 117.78,68 -117.78,68"
-                />
-                <polygon
-                  class="ls-astro-hex-tri"
-                  points="0,136 117.78,-68 -117.78,-68"
-                />
+                <polygon class="ls-astro-hex-tri" points="0,-136 117.78,68 -117.78,68" />
+                <polygon class="ls-astro-hex-tri" points="0,136 117.78,-68 -117.78,-68" />
                 <polygon
                   class="ls-astro-hex-inner"
                   points="0,-136 68,-117.78 117.78,-68 136,0 117.78,68 68,117.78 0,136 -68,117.78 -117.78,68 -136,0 -117.78,-68 -68,-117.78"
@@ -698,7 +710,14 @@
               </g>
 
               <!-- 曲目播放进度流光外弧 -->
-              <circle class="ls-clock-arc" id="lsClockArc" cx="0" cy="0" r="196" filter="url(#lsAstroGlow)" />
+              <circle
+                class="ls-clock-arc"
+                id="lsClockArc"
+                cx="0"
+                cy="0"
+                r="196"
+                filter="url(#lsAstroGlow)"
+              />
 
               <!-- 3 点钟方向魔法星刃指示器 -->
               <g class="ls-clock-index-mark" filter="url(#lsAstroGlow)">
@@ -731,7 +750,10 @@
                 <circle class="ls-moon-tail" cx="0" cy="30" r="2.8" />
                 <g transform="translate(0, -142)" filter="url(#lsAstroGlow)">
                   <circle class="ls-moon-ring" cx="0" cy="0" r="10.5" />
-                  <path class="ls-moon-crescent" d="M 3,-7.6 A 7.6,7.6 0 1,0 3,7.6 A 5.8,5.8 0 1,1 3,-7.6 Z" />
+                  <path
+                    class="ls-moon-crescent"
+                    d="M 3,-7.6 A 7.6,7.6 0 1,0 3,7.6 A 5.8,5.8 0 1,1 3,-7.6 Z"
+                  />
                   <path
                     class="ls-moon-inner-star"
                     d="M4.2,-3.4 L5,-0.9 L7.5,0 L5,0.9 L4.2,3.4 L3.4,0.9 L0.9,0 L3.4,-0.9 Z"
@@ -741,7 +763,11 @@
 
               <!-- 彗星秒针（星芒 + 弧形星尘尾迹） -->
               <g class="ls-astro-hand ls-astro-sec-hand" id="lsClockSecHand">
-                <path class="ls-comet-tail" d="M -56,-154 A 164,164 0 0,1 0,-164" stroke="url(#lsCometGrad)" />
+                <path
+                  class="ls-comet-tail"
+                  d="M -56,-154 A 164,164 0 0,1 0,-164"
+                  stroke="url(#lsCometGrad)"
+                />
                 <line class="ls-sec-shaft" x1="0" y1="26" x2="0" y2="-160" />
                 <path
                   class="ls-sec-star"
@@ -753,7 +779,10 @@
               <!-- 盘心八芒星枢 -->
               <g class="ls-clock-hub-group" filter="url(#lsAstroGlow)">
                 <circle class="ls-clock-hub-outer" cx="0" cy="0" r="7.5" />
-                <path class="ls-clock-hub-star" d="M0,-5.5 L1.3,-1.3 L5.5,0 L1.3,1.3 L0,5.5 L-1.3,1.3 L-5.5,0 L-1.3,-1.3 Z" />
+                <path
+                  class="ls-clock-hub-star"
+                  d="M0,-5.5 L1.3,-1.3 L5.5,0 L1.3,1.3 L0,5.5 L-1.3,1.3 L-5.5,0 L-1.3,-1.3 Z"
+                />
               </g>
             </svg>
           </div>
@@ -812,7 +841,7 @@
           </div>
         </div>
 
-        <img id="barThumb" class="bar-thumb" src="" alt="" />
+        <img id="barThumb" class="bar-thumb" alt="" />
         <div class="bar-title" id="barTitle">Dreamisle</div>
         <div class="bar-artist" id="barArtist">Waiting for music...</div>
         <!-- 专辑名：只有小窗模式显示（主窗口的传输条放不下第三行） -->
@@ -820,7 +849,13 @@
 
         <div class="bar-controls">
           <!-- 模式切换 -->
-          <button class="ctrl-sm" id="btnMode" title="播放模式" data-i18n-title="btn.playMode">
+          <button
+            type="button"
+            class="ctrl-sm"
+            id="btnMode"
+            title="播放模式"
+            data-i18n-title="btn.playMode"
+          >
             <svg
               id="iconLoop"
               width="22"
@@ -876,15 +911,36 @@
           </button>
 
           <!-- 上一首 -->
-          <button class="ctrl-sm" id="btnPrev">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+          <button
+            type="button"
+            class="ctrl-sm"
+            id="btnPrev"
+            title="上一曲"
+            aria-label="上一曲"
+            data-i18n-title="help.prev"
+          >
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
             </svg>
           </button>
 
           <!-- 播放/暂停 -->
-          <button class="ctrl-play" id="btnPlay">
-            <svg id="iconPlay" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+          <button
+            type="button"
+            class="ctrl-play"
+            id="btnPlay"
+            title="播放 / 暂停"
+            aria-label="播放 / 暂停"
+            data-i18n-title="help.playPause"
+          >
+            <svg
+              id="iconPlay"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
               <path d="M8 5v14l11-7z" />
             </svg>
             <svg
@@ -894,20 +950,34 @@
               height="24"
               viewBox="0 0 24 24"
               fill="currentColor"
+              aria-hidden="true"
             >
               <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
             </svg>
           </button>
 
           <!-- 下一首 -->
-          <button class="ctrl-sm" id="btnNext">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+          <button
+            type="button"
+            class="ctrl-sm"
+            id="btnNext"
+            title="下一曲"
+            aria-label="下一曲"
+            data-i18n-title="help.next"
+          >
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
             </svg>
           </button>
 
           <!-- 播放队列开关（带队列数量角标） -->
-          <button class="ctrl-sm" id="btnPlaylist" title="播放队列" data-i18n-title="queue.title">
+          <button
+            type="button"
+            class="ctrl-sm"
+            id="btnPlaylist"
+            title="播放队列"
+            data-i18n-title="queue.title"
+          >
             <svg
               width="22"
               height="22"
@@ -961,7 +1031,7 @@
     <div class="playlist-drawer" id="playlistDrawer">
       <div class="playlist-header">
         <span data-i18n="queue.title">播放队列</span>
-        <span id="playlistCount" style="font-size: 12px; opacity: 0.5; margin-left: 10px"></span>
+        <span id="playlistCount"></span>
         <div class="queue-header-actions">
           <button
             type="button"
@@ -1018,6 +1088,7 @@
       <div class="sort-container" id="sortContainer">
         <span class="sort-label" data-i18n="playlist.sortLabel">排序:</span>
         <button
+          type="button"
           class="sort-btn active"
           id="sortTitle"
           data-mode="title"
@@ -1025,10 +1096,22 @@
         >
           歌名
         </button>
-        <button class="sort-btn" id="sortArtist" data-mode="artist" data-i18n="playlist.sortArtist">
+        <button
+          type="button"
+          class="sort-btn"
+          id="sortArtist"
+          data-mode="artist"
+          data-i18n="playlist.sortArtist"
+        >
           歌手
         </button>
-        <button class="sort-btn" id="sortRandom" data-mode="random" data-i18n="playlist.sortRandom">
+        <button
+          type="button"
+          class="sort-btn"
+          id="sortRandom"
+          data-mode="random"
+          data-i18n="playlist.sortRandom"
+        >
           随机
         </button>
       </div>
@@ -1184,13 +1267,19 @@
 
     <!-- 歌曲右键菜单 -->
     <div class="context-menu" id="contextMenu">
-      <button class="context-menu-item" id="ctxPlayNext" data-i18n="queue.playNext">
+      <button type="button" class="context-menu-item" id="ctxPlayNext" data-i18n="queue.playNext">
         下一首播放
       </button>
-      <button class="context-menu-item" id="ctxAddToQueue" data-i18n="queue.addToQueue">
+      <button
+        type="button"
+        class="context-menu-item"
+        id="ctxAddToQueue"
+        data-i18n="queue.addToQueue"
+      >
         添加到播放队列
       </button>
       <button
+        type="button"
         class="context-menu-item"
         id="ctxRemoveFromQueue"
         data-i18n="queue.remove"
@@ -1199,7 +1288,12 @@
         从播放队列移除
       </button>
       <div class="context-menu-sep"></div>
-      <button class="context-menu-item" id="ctxAddToPlaylist" data-i18n="playlists.addTo">
+      <button
+        type="button"
+        class="context-menu-item"
+        id="ctxAddToPlaylist"
+        data-i18n="playlists.addTo"
+      >
         添加到歌单
       </button>
       <ul class="context-menu-sub" id="ctxPlaylistOptions" style="display: none"></ul>
@@ -1207,7 +1301,13 @@
     </div>
 
     <!-- 插件声明式详情弹层（仅在插件调用 ctx.ui.showDetail 时打开） -->
-    <div class="help-overlay plugin-detail-overlay" id="pluginDetailOverlay" aria-hidden="true">
+    <div
+      class="help-overlay plugin-detail-overlay"
+      id="pluginDetailOverlay"
+      role="dialog"
+      aria-modal="true"
+      aria-hidden="true"
+    >
       <div class="help-card plugin-detail-card">
         <div class="help-header plugin-detail-header">
           <div class="plugin-detail-head-meta">
@@ -1236,7 +1336,7 @@
     </div>
 
     <!-- 帮助浮层 -->
-    <div class="help-overlay" id="helpOverlay">
+    <div class="help-overlay" id="helpOverlay" role="dialog" aria-modal="true">
       <div class="help-card help-card-help">
         <div class="help-header">
           <div class="help-logo">
@@ -1255,7 +1355,13 @@
             <span>Dreamisle</span>
             <span class="help-version" id="helpVersion"></span>
           </div>
-          <button class="help-close" id="btnHelpClose" title="关闭" data-i18n-title="common.close">
+          <button
+            type="button"
+            class="help-close"
+            id="btnHelpClose"
+            title="关闭"
+            data-i18n-title="common.close"
+          >
             <svg width="12" height="12" viewBox="0 0 10 10">
               <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" stroke-width="1.2" />
               <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" stroke-width="1.2" />
@@ -1357,7 +1463,13 @@
     </div>
 
     <!-- 设置控制中心 + 右侧活黑胶舞台 -->
-    <div class="help-overlay settings-overlay" id="settingsOverlay" data-stage="vinyl">
+    <div
+      class="help-overlay settings-overlay"
+      id="settingsOverlay"
+      data-stage="vinyl"
+      role="dialog"
+      aria-modal="true"
+    >
       <aside class="help-card settings-sheet" id="settingsSheet">
         <div class="settings-sheet-head">
           <div class="settings-sheet-top">
@@ -1378,6 +1490,7 @@
               <span class="settings-live-pill" data-i18n="settings.immediate">即时生效</span>
             </div>
             <button
+              type="button"
               class="help-close"
               id="btnSettingsClose"
               data-i18n-title="common.close"
@@ -2311,7 +2424,7 @@
     </div>
 
     <!-- 播放统计浮层 -->
-    <div class="stats-overlay" id="statsOverlay">
+    <div class="stats-overlay" id="statsOverlay" role="dialog" aria-modal="true">
       <div class="stats-card">
         <div class="stats-header">
           <div class="help-logo">
@@ -2331,7 +2444,13 @@
             </svg>
             <span data-i18n="stats.title">播放统计</span>
           </div>
-          <button class="help-close" id="btnStatsClose" data-i18n-title="common.close" title="关闭">
+          <button
+            type="button"
+            class="help-close"
+            id="btnStatsClose"
+            data-i18n-title="common.close"
+            title="关闭"
+          >
             <svg width="12" height="12" viewBox="0 0 10 10">
               <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" stroke-width="1.2" />
               <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" stroke-width="1.2" />
@@ -2359,7 +2478,7 @@
                   <circle cx="6" cy="18" r="3"></circle>
                   <circle cx="18" cy="16" r="3"></circle>
                 </svg>
-                <img id="statsVinylCover" style="display: none" />
+                <img id="statsVinylCover" alt="" style="display: none" />
               </div>
             </div>
             <div class="stats-live-meta">

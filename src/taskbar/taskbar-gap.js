@@ -20,7 +20,7 @@ export {
  * 返回最后一条时间戳 <= timeMs 的歌词行下标；尚未到达第一行或空数组返回 -1。
  */
 export function findLineIndex(lines, timeMs) {
-  if (!lines?.length) return -1;
+  if (!lines?.length || !Number.isFinite(timeMs)) return -1;
   if (timeMs < lines[0].time) return -1;
 
   let lo = 0;

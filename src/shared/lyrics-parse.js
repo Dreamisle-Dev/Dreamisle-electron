@@ -17,12 +17,15 @@ export function parseLyricsText(lrcText) {
   }
 
   // 无时间戳的纯文本歌词:降级为静态行(渲染时不可点击跳转)
-  const staticLines = normalizedText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !/^\[.*?\]$/.test(line) && !/^\{"t":\d+,"c":\[/.test(line))
-    .filter((line) => !isCreditLine(line))
-    .map((text) => ({ time: 0, text, isStatic: true }));
+  const staticLines = stripCreditLines(
+    normalizedText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) => line.length > 0 && !/^\[[^\[\]]*\]$/.test(line) && !/^\{"t":\d+,"c":\[/.test(line)
+      )
+      .map((text) => ({ time: 0, text, isStatic: true }))
+  );
 
   return { metadata: parsed.metadata, lines: staticLines };
 }
@@ -49,10 +52,22 @@ export function parseBilingualLyrics(lrcText, tlyricText) {
     return primary;
   }
 
-  const transParsed = parseLyricsText(tlyricText);
-  const transEntries = transParsed.lines.filter(
-    (item) => !item.isStatic && item.text && item.text.trim() && item.text.trim() !== '//'
-  );
+  const normalizedTrans = tlyricText.charCodeAt(0) === 0xfeff ? tlyricText.slice(1) : tlyricText;
+  const transParsed = universalLyricParser.parse(normalizedTrans, {
+    isCreditLine,
+    splitBilingual: false,
+  });
+  const transLines = stripCreditLines(transParsed.lines);
+  const primaryOffset = primary.metadata?.offset;
+  const transOffset = transParsed.metadata?.offset;
+  const inheritOffset =
+    Number.isFinite(primaryOffset) && primaryOffset !== 0 && !transOffset ? primaryOffset : 0;
+
+  const transEntries = transLines
+    .filter((item) => !item.isStatic && item.text && item.text.trim() && item.text.trim() !== '//')
+    .map((item) =>
+      inheritOffset ? { ...item, time: Math.max(0, item.time + inheritOffset) } : item
+    );
   if (transEntries.length === 0) return primary;
 
   const lines = primary.lines.map((line) => ({ ...line }));

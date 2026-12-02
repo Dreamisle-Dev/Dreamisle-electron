@@ -132,10 +132,16 @@ export function bindStatsEvents() {
     }
   });
 
-  // 歌曲播完计次后刷新面板数据
-  audio.addEventListener('ended', () => {
+  // 歌曲播完计次落盘后刷新面板数据（避免与 ended 上的异步 recordPlay 竞态）
+  window.addEventListener('dreamisle:stats-updated', () => {
     if (isStatsOpen()) refreshStats();
   });
+
+  if (statsVinylCover) {
+    statsVinylCover.addEventListener('error', () => {
+      if (statsVinylCover.getAttribute('src')) applyVinylCover(null);
+    });
+  }
 
   // 唱片旋转跟随播放状态
   audio.addEventListener('play', syncVinylSpin);
@@ -155,12 +161,23 @@ export function bindStatsEvents() {
   });
 }
 
+function normalizeStatsData(stats) {
+  if (!stats || typeof stats !== 'object') {
+    return { plays: {}, meta: {}, firstPlayDate: null };
+  }
+  return {
+    plays: stats.plays && typeof stats.plays === 'object' ? stats.plays : {},
+    meta: stats.meta && typeof stats.meta === 'object' ? stats.meta : {},
+    firstPlayDate: stats.firstPlayDate ?? null,
+  };
+}
+
 async function refreshStats() {
   const seq = ++statsRefreshSeq;
   try {
     const stats = await window.dreamApi.getStats();
     if (seq !== statsRefreshSeq || !isStatsOpen()) return;
-    statsData = stats || { plays: {}, firstPlayDate: null };
+    statsData = normalizeStatsData(stats);
   } catch (e) {
     return;
   }
@@ -184,9 +201,19 @@ function applyVinylCover(url) {
   }
 }
 
+function buildLibrarySongMap() {
+  const map = new Map();
+  for (const s of state.librarySongs || []) {
+    if (s?.path) map.set(s.path, s);
+  }
+  return map;
+}
+
 function refreshLiveCard() {
-  // 歌单队列的歌曲快照可能缺音质规格字段,按 path 回查曲库补全
-  const song = resolveSongMeta(state.songs[state.currentIndex], buildMetaMap());
+  // 歌单队列的歌曲快照可能缺音质规格字段,按 path 回查曲库完整对象补全并保留原路径
+  const currentSong = state.songs[state.currentIndex];
+  const resolved = currentSong ? resolveSongMeta(currentSong, buildLibrarySongMap()) : null;
+  const song = resolved ? { ...currentSong, ...resolved, path: currentSong.path } : null;
   if (!song) {
     statsSongTitle.textContent = '--';
     statsSongArtist.textContent = t('stats.unavailable');
@@ -214,9 +241,14 @@ function refreshLiveCard() {
   statsSampleRate.textContent = formatSampleRate(song.sampleRate);
   statsBits.textContent = song.bitsPerSample ? `${song.bitsPerSample}-bit` : '--';
 
-  const entry = statsData.plays[song.path] || { full: 0, loop: 0 };
-  statsFullPlays.textContent = entry.full;
-  statsLoopPlays.textContent = entry.loop;
+  const plays =
+    statsData && statsData.plays && typeof statsData.plays === 'object' ? statsData.plays : null;
+  const entry =
+    plays && typeof song.path === 'string' && Object.hasOwn(plays, song.path) && plays[song.path]
+      ? plays[song.path]
+      : { full: 0, loop: 0 };
+  statsFullPlays.textContent = entry.full ?? 0;
+  statsLoopPlays.textContent = entry.loop ?? 0;
 
   applyVinylCover(state.currentCoverBlobUrl);
 }
@@ -270,10 +302,11 @@ function buildMetaMap() {
 }
 
 function renderChart(stats) {
-  const ranking = buildRanking(stats);
-  statsTotalPlays.textContent = totalPlays(stats);
+  const safeStats = normalizeStatsData(stats);
+  const ranking = buildRanking(safeStats);
+  statsTotalPlays.textContent = totalPlays(safeStats);
   statsRankedCount.textContent = ranking.length;
-  statsDailyAvg.textContent = dailyAverage(stats, Date.now());
+  statsDailyAvg.textContent = dailyAverage(safeStats, Date.now());
 
   if (ranking.length === 0) {
     statsChartList.innerHTML = '';

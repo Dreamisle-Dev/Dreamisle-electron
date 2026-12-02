@@ -30,6 +30,8 @@ let ctx = null;
 let relayout = null; // initVisualizer 里挂上重排函数，供窗口模式切换后显式调用
 let rafId = 0;
 let cssWidth = 0; // 波形区的完整宽度（不是进度段宽度）
+let lastDpr = 0;
+let initialized = false;
 let barColor = '#ffffff';
 let themeMq = null;
 let themeObserver = null;
@@ -49,7 +51,8 @@ export function setVisualizerPerformanceMode(enabled) {
 }
 
 export function initVisualizer(audioEl, containerElArg) {
-  if (!containerElArg) return;
+  if (initialized || !containerElArg) return;
+  initialized = true;
 
   containerEl = containerElArg;
   containerEl.innerHTML = '';
@@ -132,10 +135,11 @@ export function initVisualizer(audioEl, containerElArg) {
     const duration = audioEl.duration;
     if (!Number.isFinite(duration) || duration <= 0) return 1;
     // 拖动进度条预览时跟随预览位置展开频谱，避免拖到未播放区出现空白断层
+    const currentTime = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
     const rawProgress =
       state.isDragging && Number.isFinite(state.scrubProgress)
         ? state.scrubProgress
-        : (audioEl.currentTime || 0) / duration;
+        : currentTime / duration;
     const progress = Math.min(1, Math.max(0, rawProgress));
     // 多留 1 根缓冲，避免 4Hz timeupdate 与 60fps 渲染之间在播放头边缘出现细缝
     return Math.min(BAR_COUNT, Math.max(1, Math.ceil(progress * BAR_COUNT) + 1));
@@ -218,14 +222,15 @@ export function initVisualizer(audioEl, containerElArg) {
       return;
     }
 
-    if (w === cssWidth) {
-      // 宽度没变但可能是从隐藏状态恢复（进/出小窗时 resize 不一定会触发）：
+    const dpr = window.devicePixelRatio || 1;
+    if (w === cssWidth && dpr === lastDpr) {
+      // 宽度与 DPR 均未变，但可能是从隐藏状态恢复（进/出小窗时 resize 不一定会触发）：
       // 播放中且循环没跑就把它接回来。
       if (!audioEl.paused && !performanceMode && !document.hidden && !rafId) start();
       return;
     }
     cssWidth = w;
-    const dpr = window.devicePixelRatio || 1;
+    lastDpr = dpr;
     canvasEl.width = Math.max(1, Math.round(w * dpr));
     canvasEl.height = Math.max(1, Math.round(BAR_MAX_H * dpr));
     canvasEl.style.width = `${w}px`;
@@ -246,7 +251,7 @@ export function initVisualizer(audioEl, containerElArg) {
   const draw = (t) => {
     if (!ctx) return;
     if (cssWidth <= 0 || document.hidden || performanceMode || audioEl.paused) {
-      rafId = 0;
+      stop();
       return;
     }
 

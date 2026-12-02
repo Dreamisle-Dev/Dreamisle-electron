@@ -214,7 +214,7 @@ body {
     ),
     var(--disc-base);
   box-shadow:
-    var(--disc-shadow),
+    0 32px 80px -22px var(--disc-shadow-color),
     inset 0 0 0 1px var(--disc-edge),
     inset 0 0 70px rgba(0, 0, 0, 0.4);
 }
@@ -315,8 +315,9 @@ body.hide-vinyl-hole .disc-hole {
     opacity 0.22s ease;
 }
 
-/* 设置控制中心在左侧滑出时，把左侧重叠的主画面歌词柔和隐去，只留氛围底色与右侧黑胶 */
-body.settings-open .lyrics-container {
+/* 设置控制中心在左侧滑出时，把左侧重叠的主画面歌词与翻译按钮柔和隐去，只留氛围底色与右侧黑胶 */
+body.settings-open .lyrics-container,
+body.settings-open .lyric-translation-toggle {
   opacity: 0;
   pointer-events: none;
 }
@@ -683,7 +684,7 @@ body.bar-hidden .lyric-translation-toggle {
   height: 28px;
   background: var(--ink1);
   border-radius: 2px;
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 10px light-dark(rgba(46, 39, 57, 0.35), rgba(255, 255, 255, 0.85));
   pointer-events: none;
   transition:
     width 0.12s ease,
@@ -775,7 +776,7 @@ body.performance-mode .viz-tooltip {
   height: 56px;
   border-radius: 4px;
   object-fit: cover;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--card-bg);
 }
 .bar-title {
   position: absolute;
@@ -1362,7 +1363,7 @@ body.performance-mode .playlists-song-item.locate-flash {
   border-radius: 4px;
   color: var(--ink2);
   background: var(--row-hover);
-  border: 1px solid var(--border);
+  border: 1px solid var(--hair);
 }
 
 .playlist-item.active .item-source-badge {
@@ -1376,12 +1377,14 @@ body.performance-mode .playlists-song-item.locate-flash {
    主界面专属元素（歌词列、频谱、封面小图、模式键、播放列表键）全收掉。
    这里复用的仍是主窗口那套节点，只改坐标 —— 只有 .bar-album 是小窗专属。 */
 body.mini-mode .lyrics-container,
+body.mini-mode .lyric-translation-toggle,
 body.mini-mode .viz-wrap,
 body.mini-mode .bar-thumb,
 body.mini-mode #btnMode,
 body.mini-mode #btnPlaylist,
 body.mini-mode #btnAlbums,
 body.mini-mode .albums-overlay,
+body.mini-mode .online-overlay,
 body.mini-mode .custom-titlebar,
 body.mini-mode .playlist-drawer,
 body.mini-mode .playlists-drawer {
@@ -2172,8 +2175,8 @@ kbd {
 
 .settings-add-btn {
   border: none;
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-solid);
+  color: var(--on-accent);
 }
 
 .settings-add-btn:hover {
@@ -2321,43 +2324,6 @@ kbd {
   margin-bottom: 18px;
 }
 
-/* 开关：「选中 = 实心」沿用播放按钮与排序分段控件那一套语言。
-   关闭时轨道用 --track、滑块用 --rng-fill-1（浅色下深墨、深色下纯白），
-   两种主题下滑块与轨道都拉开对比；开启时轨道填实、滑块翻成反色。 */
-.eq-switch {
-  position: relative;
-  width: 40px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: var(--track);
-  cursor: pointer;
-  transition: background-color 0.2s ease;
-}
-
-.eq-switch-knob {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--rng-fill-1);
-  transition:
-    transform 0.22s cubic-bezier(0.4, 0, 0.2, 1),
-    background-color 0.2s ease;
-}
-
-.eq-switch.active {
-  background: var(--play-bg);
-}
-
-.eq-switch.active .eq-switch-knob {
-  background: var(--play-ink);
-  transform: translateX(18px);
-}
-
 .eq-presets {
   display: flex;
   flex-wrap: wrap;
@@ -2386,9 +2352,9 @@ kbd {
 }
 
 .eq-preset.active {
-  background: var(--accent);
+  background: var(--accent-solid);
   border-color: transparent;
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
@@ -3226,10 +3192,6 @@ kbd {
   }
 }
 
-body.mini-mode .playlists-drawer {
-  display: none !important;
-}
-
 /* 右键菜单定位由 playlists.js 的 placeContextMenu() 按实测尺寸动态贴边。 */
 .context-menu {
   position: fixed;
@@ -3413,7 +3375,7 @@ body.mini-mode .playlists-drawer {
     ),
     var(--disc-base);
   box-shadow:
-    var(--disc-shadow),
+    0 32px 80px -22px var(--disc-shadow-color),
     inset 0 0 0 1px var(--disc-edge);
 }
 
@@ -3753,7 +3715,7 @@ body.mini-mode .playlists-drawer {
     padding-right: 0;
     padding-bottom: 16px;
     border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid var(--hair);
   }
 }
 
@@ -4314,10 +4276,16 @@ body.performance-mode .settings-sheet {
 
 /* 均衡器开关沿用同一套外观 */
 .eq-switch {
+  position: relative;
   width: 40px;
   height: 22px;
+  padding: 0;
   box-sizing: border-box;
   border: 1px solid var(--hair);
+  border-radius: 999px;
+  background: var(--track);
+  cursor: pointer;
+  transition: background-color 0.2s ease;
 }
 
 .eq-switch::before {
@@ -4327,12 +4295,17 @@ body.performance-mode .settings-sheet {
 }
 
 .eq-switch-knob {
+  position: absolute;
   top: 2px;
   left: 2px;
   width: 16px;
   height: 16px;
+  border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition:
+    transform 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+    background-color 0.2s ease;
 }
 
 .eq-switch.active {
@@ -5034,6 +5007,10 @@ body.performance-mode .settings-preview-cover {
 }
 
 /* 小屏 / 迷你模式下回退 */
+body.is-fullscreen .help-overlay.settings-overlay {
+  top: 0;
+}
+
 body.mini-mode .help-overlay.settings-overlay {
   top: 0;
   bottom: 0;
@@ -5117,6 +5094,7 @@ body.albums-open .lyric-translation.overflowing {
   transition:
     opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.32s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0.26s;
 }
 
@@ -5128,7 +5106,12 @@ body.albums-open .lyric-translation.overflowing {
   transition:
     opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.32s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
+}
+
+body.bar-hidden .albums-overlay {
+  padding-bottom: 0;
 }
 
 /* 顶栏（给 36px 自绘标题栏留白） */
@@ -6158,7 +6141,7 @@ body.albums-open .lyric-translation.overflowing {
 }
 
 .plugin-perm-risk {
-  color: #e06c75;
+  color: light-dark(#c62828, #ff8a80);
   font-weight: 500;
 }
 
@@ -6799,6 +6782,20 @@ body.online-open .lyric-translation.overflowing {
   animation-play-state: paused !important;
 }
 
+/* 在线音源舞台隐藏黑胶，顶栏窗口控制键恢复跟随主题的 --chrome（避免浅色模式下白字发白看不见） */
+body.online-open .titlebar-controls {
+  color: var(--chrome);
+}
+
+body.online-open .titlebar-controls svg {
+  filter: none;
+}
+
+body.online-open .titlebar-btn:hover {
+  background-color: var(--row-hover);
+  color: var(--ink1);
+}
+
 .online-overlay {
   position: absolute;
   inset: 0;
@@ -6816,6 +6813,7 @@ body.online-open .lyric-translation.overflowing {
   transition:
     opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.32s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0.24s;
 }
 
@@ -6827,7 +6825,12 @@ body.online-open .lyric-translation.overflowing {
   transition:
     opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.32s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
+}
+
+body.bar-hidden .online-overlay {
+  padding-bottom: 0;
 }
 
 .online-header {

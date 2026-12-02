@@ -65,12 +65,34 @@ export function initAutoHide() {
     reevaluate();
   });
 
-  // 光标移出窗口后 mousemove 不再触发，得单独排一次收回，
-  // 否则从底部以外的地方离开窗口，条会一直挂着。
+  // 光标移出窗口后 mousemove 不再触发，重置 lastEngaged 并排一次收回，
+  // 否则从底部以外的地方离开窗口或随后关闭浮层时，条会误判为光标仍在条上而一直挂着。
   document.addEventListener('mouseleave', () => {
+    lastEngaged = false;
     if (state.isMiniMode || overlayOpen()) return;
     scheduleHide();
   });
+
+  // 拖动进度条松手后立刻重判一次（拖动期间禁止隐藏，松手时若光标已离开底部需恢复自动隐藏）
+  window.addEventListener('pointerup', () => {
+    if (state.isMiniMode) return;
+    reevaluate();
+  });
+
+  // 监听浮层与抽屉的 .open 类变化：快捷键（Ctrl+, / H / Esc 等）开关浮层不会触发 click，
+  // 通过 MutationObserver 保证传输条显隐立即同步。
+  if (typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(() => {
+      if (state.isMiniMode) return;
+      reevaluate();
+    });
+    const observed = document.querySelectorAll(
+      '.help-overlay, .stats-overlay, .playlist-drawer, .playlists-drawer'
+    );
+    observed.forEach((el) => {
+      observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+    });
+  }
 
   // 浮层关闭 / 点了别处之后，按最后已知的光标位置重判一次，
   // 不然会停在「浮层期间强制显示」的状态不动。

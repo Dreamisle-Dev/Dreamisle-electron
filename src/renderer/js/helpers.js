@@ -2,6 +2,7 @@ import { state } from './state.js';
 import { syncToastEl } from './dom.js';
 
 export function formatTime(s) {
+  if (!Number.isFinite(s) || s < 0) return '0:00';
   const m = Math.floor(s / 60),
     sec = Math.floor(s % 60);
   return `${m}:${sec.toString().padStart(2, '0')}`;

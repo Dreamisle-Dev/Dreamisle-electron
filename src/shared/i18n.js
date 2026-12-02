@@ -772,19 +772,24 @@ const dict = {
 let currentLang = 'zh-CN';
 
 export function setLang(lang) {
-  if (dict[lang]) currentLang = lang;
+  if (typeof lang === 'string' && Object.hasOwn(dict, lang)) currentLang = lang;
 }
 
 export function getLang() {
   return currentLang;
 }
 
-export function t(key, params = {}) {
-  let text = (dict[currentLang] && dict[currentLang][key]) ?? dict['zh-CN'][key] ?? key;
-  for (const [name, value] of Object.entries(params)) {
-    text = text.replaceAll(`{${name}}`, String(value));
-  }
-  return text;
+export function t(key, params) {
+  const table = Object.hasOwn(dict, currentLang) ? dict[currentLang] : dict['zh-CN'];
+  const text = Object.hasOwn(table, key)
+    ? table[key]
+    : Object.hasOwn(dict['zh-CN'], key)
+      ? dict['zh-CN'][key]
+      : String(key);
+  if (!params || typeof params !== 'object') return text;
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) =>
+    Object.hasOwn(params, name) ? String(params[name]) : match
+  );
 }
 
 export function applyLang(root = document) {

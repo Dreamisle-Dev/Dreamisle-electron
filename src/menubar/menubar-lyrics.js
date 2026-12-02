@@ -7,6 +7,7 @@
 
 import { globalShortcut } from 'electron';
 import { getMenubarLyricsSetting, setMenubarLyricsSetting } from '../main/store.js';
+import { getMainWindow } from '../main/window.js';
 import {
   getTrayTitle,
   registerMenubarLyricsControls,
@@ -35,9 +36,7 @@ function normalizeText(value) {
 
 function ellipsize(text) {
   const chars = Array.from(text);
-  return chars.length > MAX_TITLE_CHARS
-    ? `${chars.slice(0, MAX_TITLE_CHARS).join('')}…`
-    : text;
+  return chars.length > MAX_TITLE_CHARS ? `${chars.slice(0, MAX_TITLE_CHARS).join('')}…` : text;
 }
 
 // 没有（或只有静态）歌词时用歌名/歌手占位，避免开关打开了却什么都不显示。
@@ -86,6 +85,9 @@ export function updateMenubarLyricsText(text) {
 
 // 歌词文档：用于无歌词时显示歌名/歌手，以及判断是否为静态歌词
 export function updateMenubarLyricsDocument(doc) {
+  if (!doc || doc.songPath !== lastDoc?.songPath) {
+    lastText = '';
+  }
   lastDoc = doc || null;
   if (enabled) applyTitle();
 }
@@ -95,6 +97,10 @@ function toggleFromHotkey() {
   const next = !getMenubarLyricsSetting();
   setMenubarLyricsEnabled(next);
   rebuildTrayMenu();
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('menubar-lyrics:changed', next);
+  }
 }
 
 export function initMenubarLyrics() {

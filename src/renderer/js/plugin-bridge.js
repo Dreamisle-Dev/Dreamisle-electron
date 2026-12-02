@@ -8,6 +8,7 @@ import {
   playNext,
   playPrev,
   playSong,
+  pushTaskbarPlayback,
   resetShuffle,
   saveStateOnChange,
   syncAudioPrefetchQueue,
@@ -27,6 +28,7 @@ import { syncLyrics } from './lyrics.js';
 import { updateProgressStyle } from './theme.js';
 
 const PLAY_MODE_NAMES = ['loop', 'one', 'shuffle'];
+const ALLOWED_DETAIL_BLOCK_TYPES = new Set(['text', 'kv', 'list', 'tracks']);
 
 let initialized = false;
 let activeDetailPluginId = null;
@@ -98,8 +100,8 @@ async function executeHostAction(pluginId, method, params = {}) {
         if (state.currentIndex === -1 && state.songs.length > 0) {
           playSong(0);
         } else if (state.songs.length > 0) {
-          audio.play().catch(() => {});
           updatePlayButton(true);
+          audio.play().catch(() => updatePlayButton(false));
         }
         saveStateOnChange();
       }
@@ -117,8 +119,8 @@ async function executeHostAction(pluginId, method, params = {}) {
       if (audio.paused) {
         if (state.currentIndex === -1 && state.songs.length > 0) playSong(0);
         else if (state.songs.length > 0) {
-          audio.play().catch(() => {});
           updatePlayButton(true);
+          audio.play().catch(() => updatePlayButton(false));
         }
       } else {
         audio.pause();
@@ -148,6 +150,7 @@ async function executeHostAction(pluginId, method, params = {}) {
         updateProgressStyle((clamped / audio.duration) * 100);
         if (currentTimeEl) currentTimeEl.innerText = formatTime(clamped);
         syncLyrics(clamped);
+        pushTaskbarPlayback(true);
       }
       return true;
     }
@@ -293,6 +296,7 @@ export function openPluginDetail({ pluginId, pluginName, panel }) {
 
   const frag = document.createDocumentFragment();
   for (const block of panel.blocks || []) {
+    if (!block || !ALLOWED_DETAIL_BLOCK_TYPES.has(block.type)) continue;
     const sec = document.createElement('section');
     sec.className = `plugin-detail-block is-${block.type}`;
 
@@ -350,14 +354,25 @@ export function openPluginDetail({ pluginId, pluginName, panel }) {
           li.appendChild(bodyEl);
         }
         if (item.actionId) {
+          let pending = false;
           li.onclick = async () => {
-            const res = await window.dreamApi.plugins.invokeDetailAction(
-              pluginId,
-              item.actionId,
-              item.actionPayload
-            );
-            if (res && !res.ok) {
-              showSyncToast(t('plugins.actionFailed', { msg: formatPluginErrorText(res.error) }));
+            if (pending) return;
+            pending = true;
+            li.classList.add('is-busy');
+            try {
+              const res = await window.dreamApi.plugins.invokeDetailAction(
+                pluginId,
+                item.actionId,
+                item.actionPayload
+              );
+              if (res && !res.ok) {
+                showSyncToast(t('plugins.actionFailed', { msg: formatPluginErrorText(res.error) }));
+              }
+            } catch (err) {
+              showSyncToast(t('plugins.actionFailed', { msg: formatPluginErrorText(err) }));
+            } finally {
+              pending = false;
+              li.classList.remove('is-busy');
             }
           };
         }
@@ -382,6 +397,9 @@ export function openPluginDetail({ pluginId, pluginName, panel }) {
         };
         li.oncontextmenu = (e) => {
           e.preventDefault();
+          if (song?.path?.startsWith('dream-track://')) {
+            window.dreamApi.plugins?.registerTracks([song]);
+          }
           openContextMenu(e.clientX, e.clientY, song, -1);
         };
         ul.appendChild(li);
@@ -402,12 +420,15 @@ export function openPluginDetail({ pluginId, pluginName, panel }) {
       btn.className = `plugin-detail-action-btn${act.primary ? ' primary' : ''}`;
       btn.textContent = act.label;
       btn.onclick = async () => {
+        if (btn.disabled) return;
         btn.disabled = true;
         try {
           const res = await window.dreamApi.plugins.invokeDetailAction(pluginId, act.id);
           if (res && !res.ok) {
             showSyncToast(t('plugins.actionFailed', { msg: formatPluginErrorText(res.error) }));
           }
+        } catch (err) {
+          showSyncToast(t('plugins.actionFailed', { msg: formatPluginErrorText(err) }));
         } finally {
           btn.disabled = false;
         }

@@ -109,6 +109,13 @@ let closeCleanupTimer = null;
 let previewTaskbarLight = null;
 let currentStage = 'vinyl';
 let scrollSpyLockUntil = 0;
+let taskbarStyleSeq = 0;
+let desktopToggleSeq = 0;
+let taskbarToggleSeq = 0;
+let menubarToggleSeq = 0;
+let addFolderInFlight = false;
+const removingFolders = new Set();
+let fontsLoadPromise = null;
 
 function setSwitchState(el, on) {
   if (!el) return;
@@ -133,6 +140,9 @@ export function setSettingsStage(stage) {
     settingsStageTabs.querySelectorAll('.stage-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.stage === next);
     });
+  }
+  if (next === 'lyrics' && settingsOverlay?.classList.contains('open')) {
+    syncNowPlayingPreviews({ force: true });
   }
 }
 
@@ -311,8 +321,9 @@ function currentPreviewData() {
   };
 }
 
-function syncNowPlayingPreviews() {
-  if (!settingsOverlay.classList.contains('open')) return;
+function syncNowPlayingPreviews({ force = false } = {}) {
+  if (!settingsOverlay.classList.contains('open') || document.hidden) return;
+  if (!force && currentStage !== 'lyrics') return;
 
   const data = currentPreviewData();
   if (desktopPreviewLine) desktopPreviewLine.textContent = data.first;
@@ -430,8 +441,13 @@ export function closeSettings() {
 // 打开时同步主进程中的设置到控件
 export async function refreshSettingsUi() {
   const seq = ++settingsRefreshSeq;
-  const settings = await window.dreamApi.getSettings();
-  if (seq !== settingsRefreshSeq || !isSettingsOpen()) return false;
+  let settings = null;
+  try {
+    settings = await window.dreamApi.getSettings();
+  } catch {
+    return false;
+  }
+  if (!settings || seq !== settingsRefreshSeq || !isSettingsOpen()) return false;
   const lang = settings.language || 'zh-CN';
   langSelectList.querySelectorAll('.lang-select-option').forEach((item) => {
     const selected = item.dataset.value === lang;
@@ -516,10 +532,11 @@ export function renderFolderList(folders) {
     li.appendChild(span);
 
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'folder-remove';
     btn.textContent = '✕';
     btn.title = t('settings.removeFolder');
-    btn.onclick = () => handleRemoveFolder(folder.path);
+    btn.onclick = () => handleRemoveFolder(folder.path, btn);
     li.appendChild(btn);
 
     folderListEl.appendChild(li);
@@ -527,26 +544,46 @@ export function renderFolderList(folders) {
 }
 
 export async function handleAddFolder() {
-  const res = await window.dreamApi.addFolder();
-  if (!res) return;
-  if (res.duplicate) {
-    showSyncToast(t('folders.duplicate'));
-    return;
+  if (addFolderInFlight) return;
+  addFolderInFlight = true;
+  if (btnAddFolder) btnAddFolder.disabled = true;
+  try {
+    const res = await window.dreamApi.addFolder();
+    if (!res) return;
+    if (res.duplicate) {
+      showSyncToast(t('folders.duplicate'));
+      return;
+    }
+    if (res.playlist && res.playlist.length > 0) {
+      applyPlaylistFromMain(res.playlist);
+    }
+    renderPlaylistsList(); // 曲库变了，歌单抽屉的「全部歌曲」数量要跟着走
+    await refreshSettingsUi();
+  } catch {
+    // 忽略取消或 IPC 异常，避免悬空拒绝
+  } finally {
+    addFolderInFlight = false;
+    if (btnAddFolder) btnAddFolder.disabled = false;
   }
-  if (res.playlist && res.playlist.length > 0) {
-    applyPlaylistFromMain(res.playlist);
-  }
-  renderPlaylistsList(); // 曲库变了，歌单抽屉的「全部歌曲」数量要跟着走
-  refreshSettingsUi();
 }
 
-export async function handleRemoveFolder(folderPath) {
-  const res = await window.dreamApi.removeFolder(folderPath);
-  if (res && res.playlist) {
-    applyPlaylistFromMain(res.playlist);
+export async function handleRemoveFolder(folderPath, btn = null) {
+  if (!folderPath || removingFolders.has(folderPath)) return;
+  removingFolders.add(folderPath);
+  if (btn) btn.disabled = true;
+  try {
+    const res = await window.dreamApi.removeFolder(folderPath);
+    if (res && res.playlist) {
+      applyPlaylistFromMain(res.playlist);
+    }
+    renderPlaylistsList(); // 同上
+    await refreshSettingsUi();
+  } catch {
+    // 忽略异常，允许重试
+  } finally {
+    removingFolders.delete(folderPath);
+    if (btn && btn.isConnected) btn.disabled = false;
   }
-  renderPlaylistsList(); // 同上
-  refreshSettingsUi();
 }
 
 // 手动重新扫描曲库。扫描期间禁用按钮：主进程是串行解析新文件的，
@@ -567,11 +604,16 @@ export async function handleRescanLibrary() {
 
 export async function handleLanguageChange(lang) {
   setLang(lang);
+  document.documentElement.lang = lang;
   applyLang();
   // applyLang 只管静态文案；当前歌曲的歌手/标题要显式补回来（空库则回等待文案）
   window.dispatchEvent(new CustomEvent('dreamisle:language-changed'));
-  await window.dreamApi.setLanguage(lang);
-  refreshSettingsUi(); // 重建动态行（文件夹列表/移除按钮标题），跟随新语言
+  try {
+    await window.dreamApi.setLanguage(lang);
+  } catch {
+    // 持久化失败不影响当前界面语言切换
+  }
+  await refreshSettingsUi(); // 重建动态行（文件夹列表/移除按钮标题），跟随新语言
   renderPlaylistsList(); // 歌单抽屉动态文案跟随语言
 }
 
@@ -594,7 +636,7 @@ export function syncLyricsStyleUi(style) {
 
 export function pushLyricsStyle() {
   syncDesktopLyricsPreview();
-  window.dreamApi.setLyricsStyle(state.currentLyricsStyle);
+  Promise.resolve(window.dreamApi.setLyricsStyle(state.currentLyricsStyle)).catch(() => {});
 }
 
 // ── 任务栏歌词外观（独立于桌面歌词） ──
@@ -621,34 +663,51 @@ export function syncTaskbarLyricsStyleUi(style) {
 }
 
 export function pushTaskbarLyricsStyle() {
+  const seq = ++taskbarStyleSeq;
   syncTaskbarLyricsPreview();
   window.dreamApi
     .setTaskbarLyricsStyle(taskbarStyle)
     .then((next) => {
+      if (seq !== taskbarStyleSeq) return;
       if (next) syncTaskbarLyricsStyleUi(next);
     })
     .catch(() => {});
 }
 
-// 系统字体列表：首次展开下拉时通过 Local Font Access API 读取并缓存
+// 系统字体列表：首次展开下拉时通过 Local Font Access API 读取并缓存；
+// 并发调用共享同一 Promise，失败后允许下次点击重试而非永久锁死。
 export async function ensureSystemFonts() {
-  if (state.systemFonts || state.fontsLoadFailed) return;
-  try {
-    if (typeof window.queryLocalFonts !== 'function') throw new Error('unsupported');
-    const all = await window.queryLocalFonts(); // 必须在用户手势内同步发起，由点击事件直接调用
-    const seen = new Set();
-    state.systemFonts = [];
-    for (const font of all) {
-      if (!seen.has(font.family)) {
-        seen.add(font.family);
-        state.systemFonts.push(font.family);
-      }
-    }
-    state.systemFonts.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-  } catch (err) {
-    state.fontsLoadFailed = true;
-    showSyncToast(t('settings.fontLoadError'));
+  if (Array.isArray(state.systemFonts) && state.systemFonts.length > 0) {
+    state.fontsLoadFailed = false;
+    return true;
   }
+  if (fontsLoadPromise) return fontsLoadPromise;
+  state.fontsLoadFailed = false;
+  fontsLoadPromise = (async () => {
+    try {
+      if (typeof window.queryLocalFonts !== 'function') throw new Error('unsupported');
+      const all = await window.queryLocalFonts(); // 必须在用户手势内同步发起，由点击事件直接调用
+      const seen = new Set();
+      const list = [];
+      for (const font of all) {
+        if (!seen.has(font.family)) {
+          seen.add(font.family);
+          list.push(font.family);
+        }
+      }
+      list.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+      state.systemFonts = list;
+      state.fontsLoadFailed = false;
+      return true;
+    } catch (err) {
+      state.fontsLoadFailed = true;
+      showSyncToast(t('settings.fontLoadError'));
+      return false;
+    } finally {
+      fontsLoadPromise = null;
+    }
+  })();
+  return fontsLoadPromise;
 }
 
 // 仅给当前滚入下拉视窗（及上下 80px 缓冲）的字体项挂 font-family，
@@ -827,49 +886,77 @@ export function bindSettingsEvents() {
     });
   });
 
-  // 三个歌词开关：桌面是运行态，任务栏/菜单栏是持久化偏好
+  // 三个歌词开关：桌面是运行态，任务栏/菜单栏是持久化偏好；用代次号屏蔽乱序回包
   desktopLyricsEnabledSwitch.addEventListener('click', async () => {
+    const seq = ++desktopToggleSeq;
     const next = desktopLyricsEnabledSwitch.getAttribute('aria-checked') !== 'true';
     setSwitchState(desktopLyricsEnabledSwitch, next);
     syncDesktopLyricsPreview();
     try {
       const visible = await window.dreamApi.setDesktopLyricsEnabled(next);
+      if (seq !== desktopToggleSeq) return;
       setSwitchState(desktopLyricsEnabledSwitch, visible === true);
       syncDesktopLyricsPreview();
     } catch (error) {
+      if (seq !== desktopToggleSeq) return;
       setSwitchState(desktopLyricsEnabledSwitch, !next);
       syncDesktopLyricsPreview();
     }
   });
 
   taskbarLyricsEnabledSwitch.addEventListener('click', async () => {
+    const seq = ++taskbarToggleSeq;
     const next = taskbarLyricsEnabledSwitch.getAttribute('aria-checked') !== 'true';
     setSwitchState(taskbarLyricsEnabledSwitch, next);
     syncTaskbarLyricsPreview();
     try {
       const result = await window.dreamApi.setTaskbarLyricsEnabled(next);
+      if (seq !== taskbarToggleSeq) return;
       const enabled = !!(result && result.enabled);
       setSwitchState(taskbarLyricsEnabledSwitch, enabled);
       syncTaskbarLyricsPreview();
       updateTaskbarLyricsStatus(enabled, !!(result && result.running));
     } catch (error) {
+      if (seq !== taskbarToggleSeq) return;
       setSwitchState(taskbarLyricsEnabledSwitch, !next);
       syncTaskbarLyricsPreview();
     }
   });
 
   menubarLyricsEnabledSwitch.addEventListener('click', async () => {
+    const seq = ++menubarToggleSeq;
     const next = menubarLyricsEnabledSwitch.getAttribute('aria-checked') !== 'true';
     setSwitchState(menubarLyricsEnabledSwitch, next);
-    syncNowPlayingPreviews();
+    syncNowPlayingPreviews({ force: true });
     try {
       const enabled = await window.dreamApi.setMenubarLyricsEnabled(next);
+      if (seq !== menubarToggleSeq) return;
       setSwitchState(menubarLyricsEnabledSwitch, enabled === true);
-      syncNowPlayingPreviews();
+      syncNowPlayingPreviews({ force: true });
     } catch (error) {
+      if (seq !== menubarToggleSeq) return;
       setSwitchState(menubarLyricsEnabledSwitch, !next);
-      syncNowPlayingPreviews();
+      syncNowPlayingPreviews({ force: true });
     }
+  });
+
+  // 全局快捷键 / 托盘菜单切换系统歌词时，立刻同步设置页内对应开关与预览
+  window.dreamApi.onDesktopLyricsChanged?.((enabled) => {
+    desktopToggleSeq++;
+    setSwitchState(desktopLyricsEnabledSwitch, enabled === true);
+    syncDesktopLyricsPreview();
+  });
+  window.dreamApi.onTaskbarLyricsChanged?.((enabled) => {
+    taskbarToggleSeq++;
+    const on = enabled === true;
+    setSwitchState(taskbarLyricsEnabledSwitch, on);
+    syncTaskbarLyricsPreview();
+    if (!on) updateTaskbarLyricsStatus(false, false);
+  });
+  window.dreamApi.onMenubarLyricsChanged?.((enabled) => {
+    menubarToggleSeq++;
+    setSwitchState(menubarLyricsEnabledSwitch, enabled === true);
+    syncNowPlayingPreviews({ force: true });
   });
 
   if (btnTaskbarPreviewTone) {
@@ -944,20 +1031,25 @@ export function bindSettingsEvents() {
 
   // 单页滚动时自动高亮当前所在分区的锚点胶囊
   if (settingsScroll) {
-    settingsScroll.addEventListener('scroll', () => {
-      if (Date.now() < scrollSpyLockUntil) return;
-      const atBottom =
-        settingsScroll.scrollTop + settingsScroll.clientHeight >= settingsScroll.scrollHeight - 12;
-      let activeId = atBottom ? 'plugins' : 'general';
-      if (!atBottom) {
-        const threshold = settingsScroll.scrollTop + 44;
-        for (const sec of SETTINGS_SECTIONS) {
-          const el = document.getElementById(sec.elId);
-          if (el && el.offsetTop <= threshold) activeId = sec.id;
+    settingsScroll.addEventListener(
+      'scroll',
+      () => {
+        if (Date.now() < scrollSpyLockUntil) return;
+        const atBottom =
+          settingsScroll.scrollTop + settingsScroll.clientHeight >=
+          settingsScroll.scrollHeight - 12;
+        let activeId = atBottom ? 'plugins' : 'general';
+        if (!atBottom) {
+          const threshold = settingsScroll.scrollTop + 44;
+          for (const sec of SETTINGS_SECTIONS) {
+            const el = document.getElementById(sec.elId);
+            if (el && el.offsetTop <= threshold) activeId = sec.id;
+          }
         }
-      }
-      setNavActive(activeId);
-    });
+        setNavActive(activeId);
+      },
+      { passive: true }
+    );
   }
 
   // 右侧舞台手动切换（活黑胶 / 歌词实景 / 声学曲线）
@@ -1048,6 +1140,31 @@ export function bindSettingsEvents() {
   });
 
   if (btnSettingsClose) btnSettingsClose.onclick = closeSettings;
+  // 按 Esc 时优先收起已展开的语言/字体下拉，阻止冒泡避免直接关闭整个设置浮层
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.code !== 'Escape' || !isSettingsOpen()) return;
+      let closedAny = false;
+      if (langSelectWrap && langSelectWrap.classList.contains('open')) {
+        langSelectWrap.classList.remove('open');
+        closedAny = true;
+      }
+      if (fontSelectWrap && fontSelectWrap.classList.contains('open')) {
+        closeFontDropdown(fontSelectWrap, fontOptions);
+        closedAny = true;
+      }
+      if (taskbarFontSelectWrap && taskbarFontSelectWrap.classList.contains('open')) {
+        closeFontDropdown(taskbarFontSelectWrap, taskbarFontOptions);
+        closedAny = true;
+      }
+      if (closedAny) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
   settingsOverlay.addEventListener('click', (e) => {
     if (
       e.target === settingsOverlay ||

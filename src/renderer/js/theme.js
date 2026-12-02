@@ -10,9 +10,10 @@ function isLightTheme() {
   return matchMedia('(prefers-color-scheme: light)').matches;
 }
 
-// 最近一次用过的封面地址、请求代次与色板 LRU 缓存：
-// 切换主题重算色斑、连切歌曲丢弃过期回调、命中缓存时跳过 canvas.getImageData 回读
+// 最近一次用过的封面地址、内存色板、请求代次与色板 LRU 缓存：
+// 切换主题重算色斑（即使原 blob: 封面已 revoke）、连切歌曲丢弃过期回调、命中缓存时跳过 canvas.getImageData 回读
 let lastCoverSrc = null;
+let lastPalette = null;
 let themeColorToken = 0;
 const MAX_PALETTE_CACHE = 200;
 const paletteCache = new Map();
@@ -36,11 +37,34 @@ function setCachedPalette(src, palette) {
 }
 
 function applyPaletteToRoot(palette) {
+  lastPalette = palette;
   const root = document.documentElement;
   // 浅色模式的色斑本身就要更透：白遮罩盖深色斑等于去饱和，会洗成惨白
   const alphas = isLightTheme() ? [0.72, 0.68, 0.6, 0.56] : [0.9, 0.85, 0.72, 0.66];
   palette.forEach((c, i) => {
     root.style.setProperty(`--c${i + 1}`, `rgba(${c.r}, ${c.g}, ${c.b}, ${alphas[i]})`);
+  });
+}
+
+function refreshAmbientForTheme() {
+  if (lastPalette) {
+    applyPaletteToRoot(lastPalette);
+  } else if (lastCoverSrc) {
+    updateThemeColor(lastCoverSrc);
+  }
+}
+
+// 跟随系统模式下 OS 深浅色切换时实时重算色斑透明度
+const systemLightQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: light)')
+    : null;
+if (systemLightQuery && typeof systemLightQuery.addEventListener === 'function') {
+  systemLightQuery.addEventListener('change', () => {
+    const root = document.documentElement;
+    if (!root.classList.contains('theme-light') && !root.classList.contains('theme-dark')) {
+      refreshAmbientForTheme();
+    }
   });
 }
 
@@ -62,7 +86,7 @@ export function applyThemeMode(mode) {
   root.classList.toggle('theme-light', mode === 'light');
   root.classList.toggle('theme-dark', mode === 'dark');
   // 色斑透明度按主题分了两档（浅色要更透），换主题得重算一次
-  if (lastCoverSrc) updateThemeColor(lastCoverSrc);
+  refreshAmbientForTheme();
 }
 
 // 色相角 0..360；灰色（无彩度）返回 -1
@@ -175,6 +199,7 @@ export function updateThemeColor(src, decodedImg = null) {
   const root = document.documentElement;
   if (!src) {
     // 移除内联覆盖，回落到 tokens.css 里按主题定义的默认色斑
+    lastPalette = null;
     for (const v of ['--c1', '--c2', '--c3', '--c4']) root.style.removeProperty(v);
     return;
   }
@@ -221,7 +246,7 @@ export function updateThemeColor(src, decodedImg = null) {
 // 进度可视化：已播放段是频谱条，其余是一条暗线，交界处是播放头。
 // --progress-ratio 同时给小窗模式下那条细线用。
 export function updateProgressStyle(value) {
-  const pct = Number.isFinite(value) ? value : 0;
+  const pct = Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
   document.documentElement.style.setProperty('--progress-ratio', `${pct}%`);
   const bars = document.getElementById('vizBars');
   const head = document.getElementById('vizHead');
@@ -231,11 +256,17 @@ export function updateProgressStyle(value) {
 
 // 环境光跟随鼠标缓动
 export function initMouseFollow() {
+  let lightField = document.querySelector('.light-field');
+
   document.addEventListener('mousemove', (e) => {
-    // 性能模式：光场保持静止（CSS 也会把 translate 钉在 0，双保险）
-    if (document.body.classList.contains('performance-mode')) return;
-    state.targetMouseX = (e.clientX / window.innerWidth) * 100;
-    state.targetMouseY = (e.clientY / window.innerHeight) * 100;
+    // 性能模式 / 隐藏标签 / 窗口尺寸为 0 时直接跳过，避免 0/0 产生 NaN 造成死循环
+    if (document.body.classList.contains('performance-mode') || document.hidden) return;
+    if (!window.innerWidth || !window.innerHeight) return;
+    const tx = (e.clientX / window.innerWidth) * 100;
+    const ty = (e.clientY / window.innerHeight) * 100;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+    state.targetMouseX = tx;
+    state.targetMouseY = ty;
     if (!state.isAnimating) {
       state.isAnimating = true;
       requestAnimationFrame(animateMouseFollow);
@@ -243,8 +274,22 @@ export function initMouseFollow() {
   });
 
   function animateMouseFollow() {
+    if (document.body.classList.contains('performance-mode') || document.hidden) {
+      state.isAnimating = false;
+      return;
+    }
+
     const dx = state.targetMouseX - state.mouseX;
     const dy = state.targetMouseY - state.mouseY;
+
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      state.mouseX = 50;
+      state.mouseY = 50;
+      state.targetMouseX = 50;
+      state.targetMouseY = 50;
+      state.isAnimating = false;
+      return;
+    }
 
     if (Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05) {
       state.isAnimating = false;
@@ -254,7 +299,9 @@ export function initMouseFollow() {
     state.mouseX += dx * 0.05;
     state.mouseY += dy * 0.05;
 
-    const lightField = document.querySelector('.light-field');
+    if (!lightField || !lightField.isConnected) {
+      lightField = document.querySelector('.light-field');
+    }
     if (lightField) {
       // 走 translate 属性而不是 transform：transform 已被 ambientDrift 动画占用，
       // 内联 transform 会被动画覆盖（动画在层叠里优先级高于内联），写了等于没写。

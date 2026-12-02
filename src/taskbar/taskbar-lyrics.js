@@ -83,8 +83,8 @@ function sendConfig() {
 
 function pushAllStateToWindow() {
   sendConfig();
-  if (lastDoc) widget.send('taskbar:document', lastDoc);
-  if (lastPlayback) widget.send('taskbar:playback', lastPlayback);
+  widget.send('taskbar:document', lastDoc);
+  widget.send('taskbar:playback', lastPlayback);
   widget.send('taskbar:cover', lastCover);
 }
 
@@ -281,13 +281,13 @@ export function setTaskbarLyricsEnabled(value) {
 export function updateTaskbarLyricsDocument(doc) {
   lastDoc = doc || null;
   ensureCoverLoaded();
-  if (lastDoc) widget.send('taskbar:document', lastDoc);
+  widget.send('taskbar:document', lastDoc);
   widget.setHasContent(!!lastDoc?.songPath);
 }
 
 export function updateTaskbarLyricsPlayback(state) {
   lastPlayback = state || null;
-  if (lastPlayback) widget.send('taskbar:playback', lastPlayback);
+  widget.send('taskbar:playback', lastPlayback);
 }
 
 export function updateTaskbarLyricsStyle() {

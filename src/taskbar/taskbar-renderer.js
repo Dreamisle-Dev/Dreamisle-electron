@@ -39,9 +39,10 @@ function applyPlayback(next) {
     return;
   }
 
+  const rawTimeMs = Number(playback.currentTimeMs);
   const rate = Number(playback.rate);
   clock = {
-    baseTimeMs: Number(playback.currentTimeMs) || 0,
+    baseTimeMs: Number.isFinite(rawTimeMs) && rawTimeMs >= 0 ? rawTimeMs : 0,
     basePerf: performance.now(),
     playing: !!playback.playing,
     rate: Number.isFinite(rate) && rate > 0 ? rate : 1,
@@ -273,6 +274,19 @@ function applyCover(url) {
     reportWidth();
   });
 }
+
+coverEl.onerror = () => {
+  if (!coverVisible && coverEl.hidden) return;
+  coverVisible = false;
+  coverEl.removeAttribute('src');
+  coverEl.hidden = true;
+  lastRenderKey = '';
+  syncNow();
+  requestAnimationFrame(() => {
+    applyMarquee();
+    reportWidth();
+  });
+};
 
 function stopScheduler() {
   if (rafId) {

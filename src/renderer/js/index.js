@@ -3,6 +3,7 @@ import { state } from './state.js';
 import {
   audio,
   artistEl,
+  currentTimeEl,
   volumeHud,
   playlistDrawer,
   playlistsDrawer,
@@ -21,6 +22,7 @@ import {
   btnTitleSettings,
   contextMenu,
 } from './dom.js';
+import { formatTime } from './helpers.js';
 import {
   applyActiveSort,
   applyPlaylistFromMain,
@@ -75,30 +77,32 @@ import { resolveRestoredIndex } from './playback-restore.js';
 import { resolveQueueSnapshot } from './play-queue.js';
 
 function openHelp() {
+  if (!helpOverlayEl) return;
   helpOverlayEl.classList.add('open');
   // 版本号仅首次打开时请求一次
-  if (!helpVersionEl.textContent) {
+  if (helpVersionEl && !helpVersionEl.textContent) {
     window.dreamApi
       .getVersion()
       .then((v) => {
-        helpVersionEl.textContent = `v${v}`;
+        if (helpVersionEl) helpVersionEl.textContent = `v${v}`;
       })
       .catch(() => {});
   }
 }
 
 function closeHelp() {
+  if (!helpOverlayEl) return;
   helpOverlayEl.classList.remove('open');
 }
 
 function toggleHelp() {
+  if (!helpOverlayEl) return;
   if (helpOverlayEl.classList.contains('open')) closeHelp();
   else openHelp();
 }
 
 // 托盘与主进程推送的播放控制
 function setupIpcListeners() {
-  window.dreamApi.onWindowVisibilityChanged((isVisible) => {});
   window.dreamApi.onTrayPlayPause(() => {
     if (audio.paused) {
       if (state.songs.length === 0) return;
@@ -209,15 +213,22 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // 绑定帮助浮层关闭交互
   if (btnHelpClose) btnHelpClose.onclick = closeHelp;
-  helpOverlayEl.addEventListener('click', (e) => {
-    if (e.target === helpOverlayEl) closeHelp(); // 点击卡片外部遮罩关闭
-  });
+  if (helpOverlayEl) {
+    helpOverlayEl.addEventListener('click', (e) => {
+      if (e.target === helpOverlayEl) closeHelp(); // 点击卡片外部遮罩关闭
+    });
+  }
 
   // 绑定键盘快捷键
   let altTimer = null;
   let ctrlTimer = null;
   let shiftTimer = null;
   window.addEventListener('keydown', (e) => {
+    // 长按 Alt 计时期间按下任何其他键 → 取消计时(防 Alt 组合键误触发)
+    if (e.code !== 'AltLeft' && altTimer) {
+      clearTimeout(altTimer);
+      altTimer = null;
+    }
     // 长按 Ctrl 计时期间按下任何其他键 → 取消计时(防 Ctrl+, / Ctrl+Alt+L 误触发)
     if (e.code !== 'ControlLeft' && ctrlTimer) {
       clearTimeout(ctrlTimer);
@@ -273,7 +284,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       } else if (isSettingsOpen()) {
         e.preventDefault();
         closeSettings();
-      } else if (helpOverlayEl.classList.contains('open')) {
+      } else if (helpOverlayEl?.classList.contains('open')) {
         e.preventDefault();
         closeHelp();
       } else if (isStatsOpen()) {
@@ -311,38 +322,40 @@ window.addEventListener('DOMContentLoaded', async () => {
     // F6 歌词舞台打开时，Tab / 1-2 切换云阶与时钟、T 切换翻译、上下键跳句
     if (handleLyricStageKeydown(e)) return;
 
+    const noModifier = !e.ctrlKey && !e.metaKey && !e.altKey;
+
     // Space：播放/暂停
-    if (e.code === 'Space') {
+    if (noModifier && e.code === 'Space') {
       e.preventDefault();
       btnPlay.click();
     }
 
     // Q：上一首
-    if (e.code === 'KeyQ') {
+    if (noModifier && e.code === 'KeyQ') {
       e.preventDefault();
       document.getElementById('btnPrev').click();
     }
 
     // E：下一首
-    if (e.code === 'KeyE') {
+    if (noModifier && e.code === 'KeyE') {
       e.preventDefault();
       document.getElementById('btnNext').click();
     }
 
     // R：切换播放模式
-    if (e.code === 'KeyR') {
+    if (noModifier && e.code === 'KeyR') {
       e.preventDefault();
       btnMode.click();
     }
 
     // A：打开/关闭专辑 Cover Flow 浮层
-    if (e.code === 'KeyA') {
+    if (noModifier && e.code === 'KeyA') {
       e.preventDefault();
       toggleAlbums();
     }
 
     // H：打开/关闭帮助浮层
-    if (e.code === 'KeyH') {
+    if (noModifier && e.code === 'KeyH') {
       e.preventDefault();
       toggleHelp();
     }
@@ -469,7 +482,12 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   setupIpcListeners();
 
-  const bootstrap = await bootstrapPromise;
+  let bootstrap = {};
+  try {
+    bootstrap = (await bootstrapPromise) || {};
+  } catch (e) {
+    bootstrap = {};
+  }
   const settings = bootstrap.settings || {};
 
   // 文件夹树按设置的曲库根目录组织
@@ -482,6 +500,21 @@ window.addEventListener('DOMContentLoaded', async () => {
   applyLang();
   // barArtist 由播放状态驱动，不能再挂 data-i18n；空库文案在这里补
   if (state.currentIndex === -1) artistEl.innerText = t('app.waitingForMusic');
+
+  // 无论上次歌曲是否仍存在，均先还原音量与播放模式，避免删歌后音量被重置为 100%
+  const savedState = bootstrap.playbackState || null;
+  if (savedState && typeof savedState === 'object') {
+    const savedMode = savedState.playMode;
+    state.playMode =
+      Number.isInteger(savedMode) && savedMode >= 0 && savedMode <= 2 ? savedMode : 0;
+    // 0 是有效的静音值，不能用 || 回退到默认音量
+    audio.volume = Number.isFinite(savedState.volume)
+      ? Math.min(1, Math.max(0, savedState.volume))
+      : 1;
+    if (iconLoop) iconLoop.style.display = state.playMode === 0 ? 'block' : 'none';
+    if (iconOne) iconOne.style.display = state.playMode === 1 ? 'block' : 'none';
+    if (iconShuffle) iconShuffle.style.display = state.playMode === 2 ? 'block' : 'none';
+  }
   volumeHud.innerText = t('hud.volume', { n: Math.round(audio.volume * 100) });
   setLyricsTranslationVisible(settings.lyricsTranslation !== false);
 
@@ -497,6 +530,9 @@ window.addEventListener('DOMContentLoaded', async () => {
   state.librarySongs = [...savedSongs]; // 曲库缓存
   const restoredQueueSnapshot = resolveQueueSnapshot(bootstrap.playQueue);
 
+  let hasRestoredProgress = false;
+  let initialCoverUsed = false;
+
   if (savedSongs.length > 0 || restoredQueueSnapshot.songs.length > 0) {
     searchInput.value = '';
 
@@ -511,26 +547,20 @@ window.addEventListener('DOMContentLoaded', async () => {
       applyActiveSort({ persist: true });
     }
 
-    const savedState = bootstrap.playbackState || null;
     const restoredIndex = resolveRestoredIndex(state.songs, savedState);
-    if (restoredIndex >= 0) {
+    if (
+      Number.isInteger(restoredIndex) &&
+      restoredIndex >= 0 &&
+      restoredIndex < state.songs.length
+    ) {
       state.currentIndex = restoredIndex;
-      state.playMode = savedState.playMode || 0;
-      // 0 是有效的静音值，不能用 || 回退到默认音量
-      audio.volume = Number.isFinite(savedState.volume)
-        ? Math.min(1, Math.max(0, savedState.volume))
-        : 1;
-      volumeHud.innerText = t('hud.volume', { n: Math.round(audio.volume * 100) });
-
-      iconLoop.style.display = state.playMode === 0 ? 'block' : 'none';
-      iconOne.style.display = state.playMode === 1 ? 'block' : 'none';
-      iconShuffle.style.display = state.playMode === 2 ? 'block' : 'none';
 
       const targetSong = state.songs[state.currentIndex];
-      const preloadedCoverUrl =
+      const coverMatched = Boolean(
         bootstrap.initialCover && bootstrap.initialCover.songPath === targetSong.path
-          ? bootstrap.initialCover.url
-          : undefined;
+      );
+      const preloadedCoverUrl = coverMatched ? bootstrap.initialCover.url : undefined;
+      if (coverMatched) initialCoverUsed = true;
       const preloadedLyrics =
         bootstrap.initialLyrics && bootstrap.initialLyrics.songPath === targetSong.path
           ? bootstrap.initialLyrics.value
@@ -540,8 +570,23 @@ window.addEventListener('DOMContentLoaded', async () => {
       // 标记首次打开播放队列抽屉时自动定位到该曲，抽屉未展开前不触发布局计算
       locateCurrentSong({ smooth: false, flash: false });
 
-      if (savedState.currentTime > 0) audio.currentTime = savedState.currentTime;
-      if (savedState.isPlaying) {
+      if (savedState && Number.isFinite(savedState.currentTime) && savedState.currentTime > 0) {
+        hasRestoredProgress = true;
+        audio.currentTime = savedState.currentTime;
+        if (currentTimeEl) currentTimeEl.innerText = formatTime(savedState.currentTime);
+        const duration =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : Number.isFinite(targetSong.duration) && targetSong.duration > 0
+              ? targetSong.duration
+              : 0;
+        if (duration > 0) {
+          updateProgressStyle(
+            Math.min(100, Math.max(0, (savedState.currentTime / duration) * 100))
+          );
+        }
+      }
+      if (savedState?.isPlaying) {
         updatePlayButton(true);
         audio.play().catch(() => updatePlayButton(false));
       }
@@ -554,16 +599,28 @@ window.addEventListener('DOMContentLoaded', async () => {
       (!settings.musicFolders || settings.musicFolders.length === 0) &&
       !bootstrap.hasEnabledPlugins
     ) {
-      const res = await window.dreamApi.addFolder();
-      if (res && res.playlist && res.playlist.length > 0) {
-        applyPlaylistFromMain(res.playlist);
-        renderPlaylistsList(); // 曲库变了，歌单抽屉的数量要跟着走
-        playSong(0);
-      }
+      try {
+        const res = await window.dreamApi.addFolder();
+        if (res && res.playlist && res.playlist.length > 0) {
+          applyPlaylistFromMain(res.playlist);
+          renderPlaylistsList(); // 曲库变了，歌单抽屉的数量要跟着走
+          playSong(0);
+        }
+      } catch (e) {}
     }
   }
 
-  updateProgressStyle(0);
+  if (
+    !initialCoverUsed &&
+    typeof bootstrap.initialCover?.url === 'string' &&
+    bootstrap.initialCover.url.startsWith('blob:')
+  ) {
+    URL.revokeObjectURL(bootstrap.initialCover.url);
+  }
+
+  if (!hasRestoredProgress) {
+    updateProgressStyle(0);
+  }
 
   // 非阻塞同步已安装插件快照（不阻塞冷启动首屏渲染）
   window.dreamApi.plugins

@@ -2,6 +2,7 @@ import { t } from '../../shared/i18n.js';
 import { state, ITEM_HEIGHT } from './state.js';
 import { escapeHtml } from './helpers.js';
 import {
+  audio,
   playlistDrawer,
   playlistsDrawer,
   playlistEl,
@@ -23,9 +24,11 @@ import { albumSongsOf } from '../../shared/albums.js';
 import { buildShuffledSongs } from '../../shared/shuffle.js';
 import {
   playSong,
+  initSongInfo,
   resetToEmptyLibrary,
   resetShuffle,
   syncShuffleCurrent,
+  syncAudioPrefetchQueue,
   isShuffleNext,
   pinShuffleNext,
   syncShuffleOnReorder,
@@ -44,8 +47,12 @@ export function initVirtualList(filterText = '') {
         .map((s, i) => ({ ...s, originalIndex: i }))
         .filter(
           (s) =>
-            s.title.toLowerCase().includes(lowerFilter) ||
-            s.artist.toLowerCase().includes(lowerFilter)
+            String(s.title || '')
+              .toLowerCase()
+              .includes(lowerFilter) ||
+            String(s.artist || '')
+              .toLowerCase()
+              .includes(lowerFilter)
         )
     : state.songs.map((s, i) => ({ ...s, originalIndex: i }));
 
@@ -279,7 +286,9 @@ export function locateCurrentSong({ smooth = true, flash = true } = {}) {
       locatePendingTimer = null;
       updateVirtualList();
       updateActiveLetter();
-      if (flash) flashLocatedRow(targetOriginalIndex);
+      if (flash && state.currentIndex === targetOriginalIndex) {
+        flashLocatedRow(targetOriginalIndex);
+      }
     }, 260);
   }
 
@@ -317,10 +326,17 @@ function shuffleSongs(list) {
  * 执行队列重排并更新播放指针
  */
 export function applySort(mode, btnEl, { persist = true } = {}) {
-  if (state.originalSongs.length === 0) return;
-
   state.sortMode = mode;
   updateSortButtons(btnEl);
+
+  if (state.originalSongs.length === 0) {
+    state.songs = [];
+    state.currentIndex = -1;
+    resetShuffle();
+    initVirtualList('');
+    if (persist) saveQueueSnapshot(state.songs, state.activeQueue, state.sortMode);
+    return;
+  }
 
   // 记录当前播放的歌曲，以便重排后重定向指针，不干扰当前播放
   const currentPlayingSong = state.songs[state.currentIndex];
@@ -376,42 +392,66 @@ export function togglePlaylistDrawer() {
 }
 
 // 应用一套新队列:重定位当前歌曲、套用激活排序、刷新列表(空队列复位)
-function applyQueueSongs(songs, { persist = true } = {}) {
+function applyQueueSongs(
+  songs,
+  { persist = true, syncMissingCurrent = false, preserveOrder = false } = {}
+) {
   const playingPath = state.songs[state.currentIndex] ? state.songs[state.currentIndex].path : null;
+  const wasPlaying = !audio.paused;
 
   state.originalSongs = [...songs];
   state.songs = [...state.originalSongs];
-  state.currentIndex = resolveRestoredIndex(state.songs, { currentSongPath: playingPath });
-  if (state.currentIndex === -1) state.currentIndex = state.songs.length > 0 ? 0 : -1;
+  const resolvedIdx = resolveRestoredIndex(state.songs, { currentSongPath: playingPath });
+  const lostCurrent = Boolean(playingPath) && resolvedIdx === -1;
+  // 若原曲目不在新队列中，排序前暂保持 -1，避免 applyActiveSort 误锚定到排序前的第 0 首
+  state.currentIndex = resolvedIdx;
 
   // 空队列(如切到空歌单)：停止播放并复位界面状态
   if (state.songs.length === 0) {
     resetToEmptyLibrary();
     resetLyrics();
     if (lyricsScroll) {
-      lyricsScroll.innerHTML = `<p class="lyric-line placeholder">${t('lyrics.noLyrics')}</p>`;
+      lyricsScroll.innerHTML = `<p class="lyric-line placeholder">${escapeHtml(t('lyrics.noLyrics'))}</p>`;
     }
   }
 
   if (state.activeQueue.type === 'custom') {
     // 手动排序的队列不套用歌名/歌手/随机排序
     state.sortMode = 'custom';
+    if (state.currentIndex === -1 && state.songs.length > 0) state.currentIndex = 0;
     resetShuffle();
     syncShuffleCurrent(state.currentIndex);
     initVirtualList(searchInput.value.trim());
-  } else if (state.activeQueue.type === 'album' || state.activeQueue.type === 'online-playlist') {
-    // 专辑与在线歌单默认保留原曲序，同时保留排序栏，允许用户随时按歌名/歌手/随机重排
+  } else if (
+    preserveOrder ||
+    state.activeQueue.type === 'album' ||
+    state.activeQueue.type === 'online-playlist'
+  ) {
+    // 专辑、在线歌单或手动重排的歌单保留原曲序，同时保留排序栏，允许用户随时按歌名/歌手/随机重排
     state.sortMode = state.activeQueue.type === 'album' ? 'album' : 'playlist-order';
     updateSortButtons(null);
+    if (state.currentIndex === -1 && state.songs.length > 0) state.currentIndex = 0;
     resetShuffle();
     syncShuffleCurrent(state.currentIndex);
     initVirtualList(searchInput.value.trim());
   } else {
     applyActiveSort({ persist: false });
+    if (state.currentIndex === -1 && state.songs.length > 0) {
+      state.currentIndex = 0;
+      syncShuffleCurrent(state.currentIndex);
+      state.vsStartIndex = -1;
+      updateVirtualList();
+    }
   }
   syncQueueControls();
   if (persist) saveQueueSnapshot(state.songs, state.activeQueue, state.sortMode); // 队列切换后同步重启恢复用的快照
   window.dispatchEvent(new Event('dreamisle:queue-changed'));
+
+  // 曲库同步/移除文件夹/清理歌单导致当前播放歌曲消失时，同步切换音频与界面，防止音画/统计错位
+  if (syncMissingCurrent && lostCurrent && state.songs.length > 0) {
+    if (wasPlaying) playSong(0);
+    else initSongInfo(0);
+  }
 }
 
 const SORT_BUTTONS = {
@@ -443,14 +483,30 @@ function isAlreadySortedBy(songs, field) {
 function restoreTypedQueue(baseSongs, activeQueue, savedSongs, mode) {
   state.activeQueue = activeQueue;
   if (mode === 'random') {
-    const valid = new Set(baseSongs.map((s) => s.path));
-    const preserved = savedSongs.filter((s) => valid.has(s.path));
+    const byPath = new Map(baseSongs.map((s) => [s.path, s]));
+    const seen = new Set();
+    const preserved = [];
+    for (const s of savedSongs) {
+      if (!s || !byPath.has(s.path) || seen.has(s.path)) continue;
+      seen.add(s.path);
+      preserved.push(byPath.get(s.path));
+    }
+    // 补齐快照上限之外或新入库的曲目，防止歌曲被静默丢弃
+    for (const s of baseSongs) {
+      if (!s || seen.has(s.path)) continue;
+      seen.add(s.path);
+      preserved.push(s);
+    }
     state.originalSongs = [...baseSongs];
     state.songs = preserved.length > 0 ? preserved : [...baseSongs];
+    state.currentIndex = state.songs.length > 0 ? 0 : -1;
     state.sortMode = 'random';
     updateSortButtons(btnSortRandom);
     resetShuffle();
+    syncShuffleCurrent(state.currentIndex);
     initVirtualList(searchInput.value.trim());
+    syncQueueControls();
+    window.dispatchEvent(new Event('dreamisle:queue-changed'));
     return;
   }
   const nextMode = SORT_BUTTONS[mode] ? mode : 'title';
@@ -498,7 +554,15 @@ export function restoreSavedQueue({ songs, activeQueue, sortMode }) {
   if (activeQueue && activeQueue.type === 'playlist') {
     const pl = state.playlists.find((p) => p.id === activeQueue.id);
     if (pl && Array.isArray(pl.songs) && pl.songs.length > 0) {
-      restoreTypedQueue(pl.songs, { type: 'playlist', id: pl.id }, songs, mode);
+      if (mode === 'playlist-order') {
+        setQueue(
+          pl.songs,
+          { type: 'playlist', id: pl.id },
+          { persist: false, preserveOrder: true }
+        );
+      } else {
+        restoreTypedQueue(pl.songs, { type: 'playlist', id: pl.id }, songs, mode);
+      }
       return;
     }
   }
@@ -537,9 +601,55 @@ export function restoreSavedQueue({ songs, activeQueue, sortMode }) {
 }
 
 // 切换播放队列:曲库、歌单或自定义队列
-export function setQueue(songs, activeQueue, { persist = true } = {}) {
+export function setQueue(
+  songs,
+  activeQueue,
+  { persist = true, syncMissingCurrent = false, preserveOrder = false } = {}
+) {
   state.activeQueue = activeQueue;
-  applyQueueSongs(songs, { persist });
+  applyQueueSongs(songs, { persist, syncMissingCurrent, preserveOrder });
+}
+
+function findSortedInsertIndex(songs, song, field) {
+  let lo = 0;
+  let hi = songs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (compareByInitial(songs[mid][field], song[field]) <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// 向当前正在播放的歌单队列追加新歌：保持洗牌历史、原曲序或排序，不中断播放
+export function appendSongToActivePlaylistQueue(playlist, addedSong) {
+  if (!playlist || !addedSong || typeof addedSong.path !== 'string') return;
+  if (state.activeQueue.type !== 'playlist' || state.activeQueue.id !== playlist.id) return;
+
+  if (state.songs.length === 0) {
+    setQueue(playlist.songs, state.activeQueue, {
+      preserveOrder: state.sortMode === 'playlist-order',
+    });
+    return;
+  }
+
+  if (state.originalSongs.some((s) => s && s.path === addedSong.path)) return;
+  state.originalSongs.push(addedSong);
+
+  let insertAt;
+  if (state.sortMode === 'title' || state.sortMode === 'artist') {
+    insertAt = findSortedInsertIndex(state.songs, addedSong, state.sortMode);
+    state.songs.splice(insertAt, 0, addedSong);
+    if (state.currentIndex >= insertAt) state.currentIndex += 1;
+  } else {
+    insertAt = state.songs.length;
+    state.songs.push(addedSong);
+  }
+
+  syncShuffleOnInsert(insertAt, { playNext: false });
+  initVirtualList(searchInput.value.trim());
+  saveQueueSnapshot(state.songs, state.activeQueue, state.sortMode);
+  window.dispatchEvent(new Event('dreamisle:queue-changed'));
 }
 
 // 在线歌单分页补齐：仅当当前队列仍是该在线歌单时无缝追加剩余曲目，不中断当前播放
@@ -560,23 +670,25 @@ export function appendToOnlinePlaylistQueue(pluginId, playlistId, extraSongs) {
   window.dreamApi.plugins?.registerTracks(fresh);
   state.originalSongs.push(...fresh);
 
-  const currentPlaying = state.songs[state.currentIndex] || null;
-  if (state.sortMode === 'title') {
-    state.songs = [...state.originalSongs].sort((a, b) => compareByInitial(a.title, b.title));
-  } else if (state.sortMode === 'artist') {
-    state.songs = [...state.originalSongs].sort((a, b) => compareByInitial(a.artist, b.artist));
-  } else {
-    state.songs.push(...fresh);
+  const sortField =
+    state.sortMode === 'title' || state.sortMode === 'artist' ? state.sortMode : null;
+  for (const song of fresh) {
+    let insertAt;
+    if (sortField) {
+      insertAt = findSortedInsertIndex(state.songs, song, sortField);
+      state.songs.splice(insertAt, 0, song);
+      if (state.currentIndex >= insertAt) state.currentIndex += 1;
+    } else {
+      insertAt = state.songs.length;
+      state.songs.push(song);
+    }
+    syncShuffleOnInsert(insertAt, { playNext: false, deferPrefetch: true });
   }
+  syncAudioPrefetchQueue();
 
-  if (currentPlaying) {
-    const nextIdx = state.songs.findIndex((s) => s.path === currentPlaying.path);
-    if (nextIdx >= 0) state.currentIndex = nextIdx;
-  }
-  resetShuffle();
-  syncShuffleCurrent(state.currentIndex);
   initVirtualList(searchInput.value.trim());
   saveQueueSnapshot(state.songs, state.activeQueue, state.sortMode);
+  window.dispatchEvent(new Event('dreamisle:queue-changed'));
   return fresh.length;
 }
 
@@ -623,17 +735,19 @@ export function applyPlaylistFromMain(playlist) {
   }
   // 文件夹视图中增删文件夹/重新扫描后，继续停留在这个文件夹（含子文件夹）
   if (state.activeQueue.type === 'folder') {
-    setQueue(folderSubtreeSongsOf(playlist, state.activeQueue.path), state.activeQueue);
+    setQueue(folderSubtreeSongsOf(playlist, state.activeQueue.path), state.activeQueue, {
+      syncMissingCurrent: true,
+    });
     return;
   }
   if (state.activeQueue.type === 'album') {
     const albumSongs = albumSongsOf(playlist, state.activeQueue.key);
     if (albumSongs.length > 0) {
-      setQueue(albumSongs, state.activeQueue);
+      setQueue(albumSongs, state.activeQueue, { syncMissingCurrent: true });
       return;
     }
   }
-  setQueue(playlist, { type: 'library' });
+  setQueue(playlist, { type: 'library' }, { syncMissingCurrent: true });
 }
 
 // 手动拖拽调整播放队列顺序：拖拽后队列进入手动顺序模式并保存。
@@ -666,6 +780,7 @@ function reorderQueue(from, to) {
   saveQueueSnapshot(state.songs);
 
   initVirtualList(searchInput.value.trim());
+  window.dispatchEvent(new Event('dreamisle:queue-changed'));
 }
 
 // ── 编辑当前播放队列（QQ 音乐式：下一首播放 / 添加到队列 / 从队列移除）──
@@ -680,6 +795,7 @@ function beginQueueEdit() {
 function renderQueueAfterEdit() {
   initVirtualList(searchInput.value.trim());
   saveQueueSnapshot(state.songs);
+  window.dispatchEvent(new Event('dreamisle:queue-changed'));
 }
 
 // 队列允许重复歌曲：右键来源是队列行时按下标定位，否则按 path 找第一份
@@ -787,7 +903,12 @@ export function removeSongFromQueue(song, queueIndex = -1) {
   return 'removed';
 }
 
+let playlistEventsBound = false;
+
 export function bindPlaylistEvents() {
+  if (playlistEventsBound) return;
+  playlistEventsBound = true;
+
   playlistEl.addEventListener('scroll', updateVirtualList);
   // 滚动时同步高亮当前字母组
   playlistEl.addEventListener('scroll', updateActiveLetter);
@@ -827,11 +948,13 @@ export function bindPlaylistEvents() {
     e.dataTransfer.effectAllowed = 'copy';
     e.dataTransfer.setData('text/plain', song.path);
   });
-  // 拖拽结束(含取消)时清理起点记录,防止残留被后续 drop 误消费
-  playlistEl.addEventListener('dragend', () => {
+  // 拖拽结束(含取消)或任意位置松手时清理起点记录，挂到 window 防止虚拟列表重绘卸载源节点导致 dragend 丢失
+  const clearQueueDragState = () => {
     state.dragSong = null;
     queueDragFromIndex = null;
-  });
+  };
+  window.addEventListener('dragend', clearQueueDragState);
+  window.addEventListener('drop', clearQueueDragState);
 
   // 拖拽调整"正在播放"队列顺序:拖到目标行松手按 path 重排
   playlistEl.addEventListener('dragover', (e) => {

@@ -8,7 +8,7 @@ import {
   helpOverlayEl,
   settingsOverlay,
 } from './dom.js';
-import { escapeHtml, formatTime } from './helpers.js';
+import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import { appendToOnlinePlaylistQueue, playSingleTrackInQueue, setQueue } from './playlist.js';
 import { playSong } from './playback.js';
 import { openContextMenu } from './playlists.js';
@@ -40,6 +40,8 @@ let activeTab = 'explore';
 let searchQuery = '';
 let searchTimer = null;
 let loadSeq = 0;
+let viewSeq = 0;
+let detailLoadInFlight = false;
 
 // 视图记忆：关闭浮层后保留上次浏览位置与内容，再次打开无需强制重置回首页
 let hasLoadedView = false;
@@ -263,12 +265,12 @@ function pumpCoverJobs() {
   if (!isOnlineExploreOpen()) return;
   while (activeCoverJobs < MAX_ONLINE_COVER_CONCURRENCY && pendingCoverJobs.length > 0) {
     const job = pendingCoverJobs.shift();
-    if (!job || job.seq !== loadSeq || !job.imgEl.isConnected) continue;
+    if (!job || job.seq !== viewSeq || !job.imgEl.isConnected) continue;
     activeCoverJobs++;
     Promise.resolve()
       .then(job.run)
       .then((url) => {
-        if (job.seq !== loadSeq || !url || !job.imgEl.isConnected) return;
+        if (job.seq !== viewSeq || !url || !job.imgEl.isConnected) return;
         job.imgEl.src = url;
         job.imgEl.classList.add('loaded');
       })
@@ -290,7 +292,7 @@ function ensureCoverObserver() {
         const imgEl = entry.target;
         coverObserver.unobserve(imgEl);
         const job = observedCoverMeta.get(imgEl);
-        if (!job || job.seq !== loadSeq) continue;
+        if (!job || job.seq !== viewSeq) continue;
         observedCoverMeta.delete(imgEl);
         pendingCoverJobs.push(job);
       }
@@ -350,12 +352,23 @@ function playOnlineSelection(tracks, clickedSong, { mode = 'single', queueMeta =
   closeOnlineExplore();
 }
 
-function createTrackListEl(tracks, seq, { mode = 'single', queueMeta = null } = {}) {
-  const list = document.createElement('ul');
-  list.className = 'online-track-list';
+function appendTrackRows(
+  list,
+  tracks,
+  coverSeq,
+  {
+    startIndex = 0,
+    mode = 'single',
+    queueMeta = null,
+    getAllTracks = null,
+    getQueueOpts = null,
+  } = {}
+) {
   const currentPlayingPath = state.songs[state.currentIndex]?.path || null;
+  const frag = document.createDocumentFragment();
 
-  tracks.forEach((song, idx) => {
+  tracks.forEach((song, offset) => {
+    const idx = startIndex + offset;
     const li = document.createElement('li');
     li.className = `online-track-row${currentPlayingPath === song.path ? ' active' : ''}`;
     li.dataset.trackIndex = String(idx);
@@ -378,7 +391,7 @@ function createTrackListEl(tracks, seq, { mode = 'single', queueMeta = null } = 
       <span class="online-track-dur">${escapeHtml(dur)}</span>
     `;
 
-    hydrateTrackCover(li.querySelector('img'), song.path, seq);
+    hydrateTrackCover(li.querySelector('img'), song.path, coverSeq);
 
     li.addEventListener('dragstart', (e) => {
       window.dreamApi.plugins?.registerTracks([song]);
@@ -392,7 +405,10 @@ function createTrackListEl(tracks, seq, { mode = 'single', queueMeta = null } = 
 
     li.addEventListener('click', (e) => {
       if (e.detail === 0) return;
-      playOnlineSelection(tracks, song, { mode, queueMeta });
+      const resolvedTracks = typeof getAllTracks === 'function' ? getAllTracks() : tracks;
+      const resolvedOpts =
+        typeof getQueueOpts === 'function' ? getQueueOpts() : { mode, queueMeta };
+      playOnlineSelection(resolvedTracks, song, resolvedOpts);
     });
 
     li.addEventListener('contextmenu', (e) => {
@@ -401,16 +417,21 @@ function createTrackListEl(tracks, seq, { mode = 'single', queueMeta = null } = 
       openContextMenu(e.clientX, e.clientY, song, -1);
     });
 
-    list.appendChild(li);
+    frag.appendChild(li);
   });
 
+  list.appendChild(frag);
+}
+
+function createTrackListEl(tracks, coverSeq, opts = {}) {
+  const list = document.createElement('ul');
+  list.className = 'online-track-list';
+  appendTrackRows(list, tracks, coverSeq, opts);
   return list;
 }
 
-function createMediaCardGridEl(kind, items, pluginId, seq) {
-  const grid = document.createElement('div');
-  grid.className = 'online-card-grid';
-
+function appendMediaCards(grid, kind, items, pluginId, coverSeq) {
+  const frag = document.createDocumentFragment();
   for (const item of items) {
     const card = document.createElement('button');
     card.type = 'button';
@@ -432,15 +453,22 @@ function createMediaCardGridEl(kind, items, pluginId, seq) {
     `;
 
     if (item.artworkUrl) {
-      hydrateArtworkCover(card.querySelector('img'), pluginId, item.artworkUrl, seq);
+      hydrateArtworkCover(card.querySelector('img'), pluginId, item.artworkUrl, coverSeq);
     }
 
     card.addEventListener('click', () => {
       openMediaDetail(kind === 'albums' ? 'album' : 'playlist', item);
     });
 
-    grid.appendChild(card);
+    frag.appendChild(card);
   }
+  grid.appendChild(frag);
+}
+
+function createMediaCardGridEl(kind, items, pluginId, coverSeq) {
+  const grid = document.createElement('div');
+  grid.className = 'online-card-grid';
+  appendMediaCards(grid, kind, items, pluginId, coverSeq);
   return grid;
 }
 
@@ -480,6 +508,7 @@ async function openMediaDetail(kind, item) {
   const pluginId = activePluginId;
   if (!pluginId || !item?.id) return;
   const seq = ++loadSeq;
+  const coverSeq = ++viewSeq;
   resetCoverLoader();
   const targetDetail = {
     kind,
@@ -491,6 +520,7 @@ async function openMediaDetail(kind, item) {
     hasMore: false,
   };
   detailView = targetDetail;
+  detailLoadInFlight = true;
   renderModeTabs();
   renderStatusBox(t('online.loading'));
 
@@ -502,6 +532,8 @@ async function openMediaDetail(kind, item) {
         : await window.dreamApi.plugins.getPlaylistTracks(pluginId, item.id, 1, PLAYLIST_PAGE_SIZE);
   } catch (err) {
     res = { ok: false, error: { message: err?.message || String(err) } };
+  } finally {
+    if (seq === loadSeq) detailLoadInFlight = false;
   }
 
   if (seq !== loadSeq || detailView !== targetDetail) return;
@@ -527,7 +559,13 @@ async function openMediaDetail(kind, item) {
     return;
   }
 
-  contentEl.replaceChildren(createTrackListEl(detailView.tracks, seq, detailQueueOpts()));
+  contentEl.replaceChildren(
+    createTrackListEl(detailView.tracks, coverSeq, {
+      getAllTracks: () =>
+        detailView === targetDetail ? targetDetail.tracks : detailView?.tracks || [],
+      getQueueOpts: detailQueueOpts,
+    })
+  );
   hasLoadedView = true;
   loadedPluginId = pluginId;
   savedScrollTop = 0;
@@ -547,7 +585,8 @@ async function loadActiveView({ append = false } = {}) {
   }
 
   const seq = ++loadSeq;
-  resetCoverLoader();
+  const coverSeq = append ? viewSeq : ++viewSeq;
+  if (!append) resetCoverLoader();
   const contentEl = getEl('onlineContent');
   const loadMoreBtn = getEl('btnOnlineLoadMore');
   if (!contentEl) return;
@@ -589,7 +628,7 @@ async function loadActiveView({ append = false } = {}) {
 
         if (sec.kind === 'tracks') {
           secWrap.appendChild(
-            createTrackListEl(sec.items, seq, {
+            createTrackListEl(sec.items, coverSeq, {
               mode: 'playlist',
               queueMeta: {
                 pluginId,
@@ -600,9 +639,13 @@ async function loadActiveView({ append = false } = {}) {
             })
           );
         } else {
-          secWrap.appendChild(createMediaCardGridEl(sec.kind, sec.items, pluginId, seq));
+          secWrap.appendChild(createMediaCardGridEl(sec.kind, sec.items, pluginId, coverSeq));
         }
         frag.appendChild(secWrap);
+      }
+      if (frag.childElementCount === 0) {
+        renderStatusBox(t('online.emptyExplore'));
+        return;
       }
       contentEl.replaceChildren(frag);
       hasLoadedView = true;
@@ -625,7 +668,7 @@ async function loadActiveView({ append = false } = {}) {
         renderStatusBox(t('online.emptyUserPlaylists'), { showSettingsBtn: true });
         return;
       }
-      contentEl.replaceChildren(createMediaCardGridEl('playlists', playlists, pluginId, seq));
+      contentEl.replaceChildren(createMediaCardGridEl('playlists', playlists, pluginId, coverSeq));
       hasLoadedView = true;
       loadedPluginId = pluginId;
       if (loadMoreBtn) loadMoreBtn.hidden = true;
@@ -643,11 +686,16 @@ async function loadActiveView({ append = false } = {}) {
     });
     if (seq !== loadSeq) return;
     if (!res?.ok) {
-      renderStatusBox(formatErr(res?.error));
+      if (append) {
+        showSyncToast(formatErr(res?.error));
+      } else {
+        renderStatusBox(formatErr(res?.error));
+      }
       return;
     }
 
     const pageItems = res.data?.items || [];
+    const prevCount = currentItems.length;
     currentPage = nextPage;
     currentHasMore = res.data?.hasMore === true;
     currentItems = append ? [...currentItems, ...pageItems] : pageItems;
@@ -657,10 +705,29 @@ async function loadActiveView({ append = false } = {}) {
       return;
     }
 
-    if (type === 'tracks') {
-      contentEl.replaceChildren(createTrackListEl(currentItems, seq, { mode: 'single' }));
+    if (append) {
+      if (type === 'tracks') {
+        const existingList = contentEl.querySelector('.online-track-list');
+        if (existingList) {
+          appendTrackRows(existingList, pageItems, coverSeq, {
+            startIndex: prevCount,
+            mode: 'single',
+          });
+        } else {
+          contentEl.replaceChildren(createTrackListEl(currentItems, coverSeq, { mode: 'single' }));
+        }
+      } else {
+        const existingGrid = contentEl.querySelector('.online-card-grid');
+        if (existingGrid) {
+          appendMediaCards(existingGrid, type, pageItems, pluginId, coverSeq);
+        } else {
+          contentEl.replaceChildren(createMediaCardGridEl(type, currentItems, pluginId, coverSeq));
+        }
+      }
+    } else if (type === 'tracks') {
+      contentEl.replaceChildren(createTrackListEl(currentItems, coverSeq, { mode: 'single' }));
     } else {
-      contentEl.replaceChildren(createMediaCardGridEl(type, currentItems, pluginId, seq));
+      contentEl.replaceChildren(createMediaCardGridEl(type, currentItems, pluginId, coverSeq));
     }
     hasLoadedView = true;
     loadedPluginId = pluginId;
@@ -668,6 +735,13 @@ async function loadActiveView({ append = false } = {}) {
     if (loadMoreBtn) {
       loadMoreBtn.hidden = !currentHasMore;
       loadMoreBtn.disabled = false;
+    }
+  } catch (err) {
+    if (seq !== loadSeq) return;
+    if (append) {
+      showSyncToast(formatErr(err));
+    } else {
+      renderStatusBox(formatErr(err));
     }
   } finally {
     if (seq === loadSeq && loadMoreBtn) loadMoreBtn.disabled = false;
@@ -680,6 +754,7 @@ async function loadMoreDetailPlaylist() {
   if (!targetDetail || targetDetail.kind !== 'playlist' || !targetDetail.hasMore || !pluginId)
     return;
   const seq = ++loadSeq;
+  const coverSeq = viewSeq;
   const loadMoreBtn = getEl('btnOnlineLoadMore');
   if (loadMoreBtn) loadMoreBtn.disabled = true;
 
@@ -692,21 +767,43 @@ async function loadMoreDetailPlaylist() {
       PLAYLIST_PAGE_SIZE
     );
     if (seq !== loadSeq || detailView !== targetDetail) return;
-    if (!res?.ok) return;
+    if (!res?.ok) {
+      showSyncToast(formatErr(res?.error));
+      return;
+    }
 
     const added = res.data?.tracks?.items || [];
+    const prevCount = targetDetail.tracks.length;
     targetDetail.page = nextPage;
     targetDetail.tracks = [...targetDetail.tracks, ...added];
     targetDetail.hasMore = res.data?.tracks?.hasMore === true;
     // 若该在线歌单正在播放，同步把新加载的一页追加进播放队列
     appendToOnlinePlaylistQueue(pluginId, targetDetail.id, added);
 
-    resetCoverLoader();
     const contentEl = getEl('onlineContent');
     if (contentEl) {
-      contentEl.replaceChildren(createTrackListEl(targetDetail.tracks, seq, detailQueueOpts()));
+      const existingList = contentEl.querySelector('.online-track-list');
+      if (existingList) {
+        appendTrackRows(existingList, added, coverSeq, {
+          startIndex: prevCount,
+          getAllTracks: () =>
+            detailView === targetDetail ? targetDetail.tracks : detailView?.tracks || [],
+          getQueueOpts: detailQueueOpts,
+        });
+      } else {
+        contentEl.replaceChildren(
+          createTrackListEl(targetDetail.tracks, coverSeq, {
+            getAllTracks: () =>
+              detailView === targetDetail ? targetDetail.tracks : detailView?.tracks || [],
+            getQueueOpts: detailQueueOpts,
+          })
+        );
+      }
     }
     if (loadMoreBtn) loadMoreBtn.hidden = !targetDetail.hasMore;
+  } catch (err) {
+    if (seq !== loadSeq || detailView !== targetDetail) return;
+    showSyncToast(formatErr(err));
   } finally {
     if (seq === loadSeq && loadMoreBtn) loadMoreBtn.disabled = false;
   }
@@ -840,9 +937,10 @@ export function bindOnlineExploreEvents() {
       if (isOnlineExploreOpen()) syncSourcesAndLoad();
     } else if (isOnlineExploreOpen()) {
       renderSourcePills(sources);
-      // 若打开浮层时插件还在启动中导致首次加载失败，待其切到 running 后自动补拉
+      // 若打开浮层时插件还在启动中导致首次加载失败，待其切到 running 后自动补拉；
+      // 正在浏览或加载专辑/歌单详情时切勿用主页视图覆盖详情页。
       const curPlugin = sources.find((s) => s.id === activePluginId);
-      if (!hasLoadedView && curPlugin?.status === 'running') {
+      if (!detailView && !detailLoadInFlight && !hasLoadedView && curPlugin?.status === 'running') {
         loadActiveView({ append: false });
       }
     }

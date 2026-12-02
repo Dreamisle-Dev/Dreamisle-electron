@@ -94,9 +94,10 @@ export function initialOf(text) {
     return hanInitialOf(ch);
   }
 
-  // 带变音符的拉丁字母（Édith）先去音符再取首字母
+  // 带变音符或连字的拉丁字母（Édith、ß、ﬁ）先去音符再取首字符
   const base = ch.normalize('NFD').replace(COMBINING, '').toUpperCase();
-  return base >= 'A' && base <= 'Z' ? base : HASH;
+  const first = base[0] || '';
+  return first >= 'A' && first <= 'Z' ? first : HASH;
 }
 
 // '#' 要排在 Z 之后；按 ASCII 码位比较的话 #(0x23) 会跑到 A 前面

@@ -4,7 +4,7 @@
 import { state } from './state.js';
 import { compareByInitial } from '../../shared/initial-letter.js';
 
-const MAX_QUEUE_LENGTH = 1000;
+const MAX_QUEUE_LENGTH = 5000;
 
 // 只保存展示/播放所需的最小字段；本地曲恢复时按 path 回曲库取最新元数据，插件曲目保留必要快照
 function toQueueEntry(song) {
@@ -38,7 +38,9 @@ function toQueueEntry(song) {
 
 function isSortedByField(songs, field) {
   for (let i = 1; i < songs.length; i++) {
-    if (compareByInitial(songs[i - 1][field], songs[i][field]) > 0) return false;
+    if (compareByInitial(String(songs[i - 1][field] ?? ''), String(songs[i][field] ?? '')) > 0) {
+      return false;
+    }
   }
   return true;
 }
@@ -84,10 +86,24 @@ export function resolveQueueSnapshot(saved) {
     .map((item) => {
       if (!item || typeof item.path !== 'string') return null;
       if (item.path.startsWith('dream-track://')) {
-        pluginRestored.push(item);
-        return item;
+        const normalized = {
+          ...item,
+          title: typeof item.title === 'string' ? item.title : String(item.title ?? ''),
+          artist: typeof item.artist === 'string' ? item.artist : String(item.artist ?? ''),
+        };
+        pluginRestored.push(normalized);
+        return normalized;
       }
-      return byPath.get(item.path) || null;
+      const libSong = byPath.get(item.path);
+      if (!libSong) return null;
+      if (typeof libSong.title === 'string' && typeof libSong.artist === 'string') {
+        return libSong;
+      }
+      return {
+        ...libSong,
+        title: typeof libSong.title === 'string' ? libSong.title : String(libSong.title ?? ''),
+        artist: typeof libSong.artist === 'string' ? libSong.artist : String(libSong.artist ?? ''),
+      };
     })
     .filter(Boolean);
   if (pluginRestored.length > 0) {

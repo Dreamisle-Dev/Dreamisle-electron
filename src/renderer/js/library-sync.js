@@ -19,7 +19,10 @@ import { prunePlaylistsFromLibrary, renderPlaylistsList } from './playlists.js';
  *
  * @returns {Promise<{added:number, removed:number, playlist:Array}|null>} 主进程返回的同步结果；未配置文件夹时为 null
  */
-export async function syncLibrary({ manual = false } = {}) {
+let syncInFlight = null;
+let inFlightManualFeedbackShown = false;
+
+async function runSyncLibrary({ manual = false } = {}) {
   const result = await window.dreamApi.syncFolder();
 
   if (!result) {
@@ -53,11 +56,13 @@ export async function syncLibrary({ manual = false } = {}) {
         state.songs.filter(
           (song) => song.path.startsWith('dream-track://') || valid.has(song.path)
         ),
-        { type: 'custom' }
+        { type: 'custom' },
+        { syncMissingCurrent: true }
       );
       await prunePlaylistsFromLibrary();
     } else {
       applyPlaylistFromMain(result.playlist);
+      await prunePlaylistsFromLibrary();
     }
     // 歌单抽屉的「全部歌曲」数量按 librarySongs 渲染，不同步刷新就会停在旧数字 ——
     // prunePlaylistsFromLibrary 只在真清理掉歌时才重渲染，纯新增的情况会漏掉。
@@ -75,4 +80,31 @@ export async function syncLibrary({ manual = false } = {}) {
   }
 
   return result;
+}
+
+export async function syncLibrary({ manual = false } = {}) {
+  if (syncInFlight) {
+    const result = await syncInFlight;
+    if (manual && !inFlightManualFeedbackShown) {
+      if (!result) {
+        showSyncToast(t('settings.noFolders'));
+      } else {
+        const changed = result.added > 0 || result.removed > 0;
+        showSyncToast(
+          changed
+            ? t('sync.rescanResult', { added: result.added, removed: result.removed })
+            : t('sync.upToDate')
+        );
+      }
+    }
+    return result;
+  }
+
+  inFlightManualFeedbackShown = Boolean(manual);
+  const run = runSyncLibrary({ manual }).finally(() => {
+    syncInFlight = null;
+    inFlightManualFeedbackShown = false;
+  });
+  syncInFlight = run;
+  return run;
 }

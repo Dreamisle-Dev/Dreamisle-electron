@@ -42,18 +42,35 @@ export function compareAlbumTracks(a, b) {
 // 归拢专辑展示歌手：多人合唱轨道（如「A / B」）取主歌手归纳，真正杂锦合辑标记 isVariousArtists
 function resolveAlbumArtist(songs) {
   const exactArtists = new Set();
-  const primaryCounts = new Map();
+  const knownArtists = [];
 
   for (const song of songs) {
     const artist = typeof song?.artist === 'string' ? song.artist.trim() : '';
     if (!artist || artist === 'Unknown') continue;
     exactArtists.add(artist);
-    const primary = artist.split(/\s*[/,&、]\s*/)[0]?.trim() || artist;
-    primaryCounts.set(primary, (primaryCounts.get(primary) || 0) + 1);
+    knownArtists.push(artist);
   }
 
   if (exactArtists.size === 0) return { artist: '', isVariousArtists: false };
   if (exactArtists.size === 1) return { artist: [...exactArtists][0], isVariousArtists: false };
+
+  // 仅当 `,` / `&` 左侧本身作为独立歌手出现在同一专辑中时，才按 `,` / `&` 拆出主歌手，
+  // 避免把「Simon & Garfunkel」「Earth, Wind & Fire」「Tyler, The Creator」等组合名误截断。
+  const exactByLower = new Map();
+  for (const name of exactArtists) {
+    const lower = name.toLowerCase();
+    if (!exactByLower.has(lower)) exactByLower.set(lower, name);
+  }
+
+  const primaryCounts = new Map();
+  for (const artist of knownArtists) {
+    let primary = artist.split(/\s*[/、]\s*/)[0]?.trim() || artist;
+    const softHead = primary.split(/\s*[,&]\s*/)[0]?.trim();
+    if (softHead && softHead !== primary && exactByLower.has(softHead.toLowerCase())) {
+      primary = exactByLower.get(softHead.toLowerCase());
+    }
+    primaryCounts.set(primary, (primaryCounts.get(primary) || 0) + 1);
+  }
 
   let topArtist = '';
   let topCount = 0;
@@ -64,7 +81,7 @@ function resolveAlbumArtist(songs) {
     }
   }
 
-  if (topCount >= Math.ceil(songs.length * 0.55)) {
+  if (topCount >= Math.ceil(knownArtists.length * 0.55)) {
     return { artist: topArtist, isVariousArtists: false };
   }
   return { artist: '', isVariousArtists: true };

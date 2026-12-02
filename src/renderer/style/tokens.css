@@ -26,7 +26,7 @@
 
   /* 底色要比面板压深一档，否则面板浮不起来，整屏糊成一片白。 */
   --base: light-dark(#f3eef6, #301c34);
-  --veil1: light-dark(rgba(255, 255, 255, 0.10), rgba(22, 11, 26, 0.36));
+  --veil1: light-dark(rgba(255, 255, 255, 0.1), rgba(22, 11, 26, 0.36));
   --veil2: light-dark(rgba(255, 255, 255, 0.18), rgba(11, 6, 15, 0.64));
 
   /* 存的是**颜色值**（不是 rgb 三元组）：淡出要用 rgb(from var(--c1) r g b / 0) 得到
@@ -44,7 +44,7 @@
   --bar-bg: light-dark(rgba(255, 255, 255, 0.48), rgba(17, 12, 23, 0.66));
   --bar-border: light-dark(rgba(46, 39, 57, 0.08), rgba(255, 255, 255, 0.1));
   --panel-bg: light-dark(rgba(252, 250, 255, 0.74), rgba(16, 11, 22, 0.86));
-  --panel-border: light-dark(rgba(46, 39, 57, 0.10), rgba(255, 255, 255, 0.11));
+  --panel-border: light-dark(rgba(46, 39, 57, 0.1), rgba(255, 255, 255, 0.11));
   /* 浮层比抽屉实一点：抽屉底下只有氛围色，浮层底下是整个 UI，太透会糊在一起 */
   --modal-bg: light-dark(rgba(253, 251, 255, 0.88), rgba(20, 14, 26, 0.9));
   --modal-border: light-dark(rgba(46, 39, 57, 0.14), rgba(255, 255, 255, 0.12));
@@ -60,6 +60,9 @@
   --nav-on: light-dark(rgba(46, 39, 57, 0.08), rgba(255, 255, 255, 0.1));
 
   --accent: light-dark(#d2455f, #ff8ea0);
+  /* 实心强调按钮（如添加文件夹、激活均衡器预设）：亮/暗主题均保证 >= 4.5:1 WCAG AA 对比度 */
+  --accent-solid: light-dark(#c83e5b, #ff8ea0);
+  --on-accent: light-dark(#ffffff, #1a0b10);
   --track: light-dark(rgba(46, 39, 57, 0.14), rgba(255, 255, 255, 0.14));
   --seg-bg: light-dark(rgba(46, 39, 57, 0.06), rgba(255, 255, 255, 0.06));
   /* 选中态原来和 ink1 是同一个 #17121d —— 浅色模式下整个 UI 的主色就是近黑 */
@@ -99,10 +102,8 @@
   --disc-edge: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.14));
   --disc-rim: light-dark(rgba(150, 90, 140, 0.3), rgba(214, 150, 200, 0.52));
   --disc-rim-2: light-dark(rgba(210, 130, 110, 0.34), rgba(255, 190, 170, 0.62));
-  --disc-shadow: light-dark(
-    0 30px 70px -20px rgba(60, 30, 70, 0.4),
-    0 36px 90px -24px rgba(24, 10, 34, 0.5)
-  );
+  /* light-dark() 仅接受 <color>，只令牌化阴影色，几何值留在规则里避免 IACVT */
+  --disc-shadow-color: light-dark(rgba(60, 30, 70, 0.4), rgba(24, 10, 34, 0.5));
   --label-ring: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.26));
 
   /* 等级徽章：四色独立语义，不跟随 --accent。浅色下同色相压深才够对比，底色反向提亮。 */

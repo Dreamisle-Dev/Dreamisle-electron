@@ -29,7 +29,13 @@ import {
 import { escapeHtml, showToast } from './helpers.js';
 import { buildFolderTree } from '../../shared/folder.js';
 import { groupSongsByAlbum } from '../../shared/albums.js';
-import { addSongToQueueEnd, moveSongToNext, removeSongFromQueue, setQueue } from './playlist.js';
+import {
+  addSongToQueueEnd,
+  appendSongToActivePlaylistQueue,
+  moveSongToNext,
+  removeSongFromQueue,
+  setQueue,
+} from './playlist.js';
 import { initSongInfo, playSong } from './playback.js';
 import {
   openAlbums,
@@ -55,26 +61,44 @@ function getAlbumCount() {
   return cachedAlbumCount;
 }
 
+function upsertPlaylistInCache(playlist) {
+  if (!playlist || !playlist.id) return false;
+  const idx = state.playlists.findIndex((p) => p.id === playlist.id);
+  if (idx >= 0) state.playlists[idx] = playlist;
+  else state.playlists.push(playlist);
+  return true;
+}
+
 // 拉取主进程歌单并缓存
 export async function loadPlaylists() {
-  state.playlists = await window.dreamApi.playlists.list();
+  try {
+    const list = await window.dreamApi.playlists.list();
+    if (Array.isArray(list)) state.playlists = list;
+  } catch (e) {}
 }
 
 // 按曲库校验歌单:移除曲库中已不存在的路径(与"正在播放"列表的文件消失行为一致)
 // 注意:曲库为空时(未配置文件夹)跳过,避免误清空用户歌单
 export async function prunePlaylistsFromLibrary() {
   if (state.librarySongs.length === 0) return;
-  const validPaths = state.librarySongs.map((s) => s.path);
-  const { pruned } = await window.dreamApi.playlists.prune(validPaths);
-  if (pruned === 0) return;
-  await loadPlaylists();
-  renderPlaylistsList();
-  if (state.playlistsView === 'detail') renderDetailSongs();
-  // 当前歌单队列中的歌曲被清理时,同步队列
-  const active = state.playlists.find(
-    (p) => state.activeQueue.type === 'playlist' && p.id === state.activeQueue.id
-  );
-  if (active) setQueue(active.songs, state.activeQueue);
+  try {
+    const validPaths = state.librarySongs.map((s) => s.path);
+    const res = await window.dreamApi.playlists.prune(validPaths);
+    if (!res || res.pruned === 0) return;
+    await loadPlaylists();
+    renderPlaylistsList();
+    if (state.playlistsView === 'detail') renderDetailSongs();
+    // 当前歌单队列中的歌曲被清理时,同步队列
+    const active = state.playlists.find(
+      (p) => state.activeQueue.type === 'playlist' && p.id === state.activeQueue.id
+    );
+    if (active) {
+      setQueue(active.songs, state.activeQueue, {
+        syncMissingCurrent: true,
+        preserveOrder: state.sortMode === 'playlist-order',
+      });
+    }
+  } catch (e) {}
 }
 
 // 歌单抽屉内联图标（统一 1.8 线宽，随文字色继承）
@@ -284,7 +308,10 @@ export function renderPlaylistsList({ force = false } = {}) {
       e.preventDefault();
       li.classList.add('drag-over');
     });
-    li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
+    li.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget && li.contains(e.relatedTarget)) return;
+      li.classList.remove('drag-over');
+    });
     li.addEventListener('drop', async (e) => {
       e.preventDefault();
       li.classList.remove('drag-over');
@@ -292,7 +319,11 @@ export function renderPlaylistsList({ force = false } = {}) {
       state.dragSong = null;
       if (!song || !li.dataset.playlistId) return;
       const pl = state.playlists.find((p) => p.id === li.dataset.playlistId);
-      if (pl) await addSongToPlaylist(pl, song);
+      if (pl) {
+        try {
+          await addSongToPlaylist(pl, song);
+        } catch (err) {}
+      }
     });
     fragment.appendChild(li);
   }
@@ -330,11 +361,9 @@ export function renderPlaylistsList({ force = false } = {}) {
 
     if (!isCollapsed) {
       const isPluginQueueActive =
-        state.activeQueue.type === 'online-playlist' &&
-        state.activeQueue.pluginId === sec.pluginId;
+        state.activeQueue.type === 'online-playlist' && state.activeQueue.pluginId === sec.pluginId;
       const hasDirectIdMatch =
-        isPluginQueueActive &&
-        (sec.items || []).some((it) => it && it.id === state.activeQueue.id);
+        isPluginQueueActive && (sec.items || []).some((it) => it && it.id === state.activeQueue.id);
       for (const item of sec.items || []) {
         const isItemActive =
           isPluginQueueActive &&
@@ -350,23 +379,29 @@ export function renderPlaylistsList({ force = false } = {}) {
           ${item.badge ? `<span class="playlists-card-count">${escapeHtml(item.badge)}</span>` : ''}`;
         li.onclick = async (e) => {
           if (e.detail === 0) return;
-          const res = await window.dreamApi.plugins?.invokeDrawerItemClick(
-            sec.pluginId,
-            sec.id,
-            item.id
-          );
-          if (res && !res.ok) {
-            const code = res.error?.code;
-            const key = code ? `plugins.err.${code}` : '';
-            const translated = key ? t(key) : '';
-            const msg =
-              translated && translated !== key
-                ? translated
-                : res.error?.message || t('plugins.err.INTERNAL_ERROR');
-            showToast(t('plugins.actionFailed', { msg }));
-          } else {
-            closeAlbums();
-            closeOnlineExplore();
+          try {
+            const res = await window.dreamApi.plugins?.invokeDrawerItemClick(
+              sec.pluginId,
+              sec.id,
+              item.id
+            );
+            if (res && !res.ok) {
+              const code = res.error?.code;
+              const key = code ? `plugins.err.${code}` : '';
+              const translated = key ? t(key) : '';
+              const msg =
+                translated && translated !== key
+                  ? translated
+                  : res.error?.message || t('plugins.err.INTERNAL_ERROR');
+              showToast(t('plugins.actionFailed', { msg }));
+            } else {
+              closeAlbums();
+              closeOnlineExplore();
+            }
+          } catch (err) {
+            showToast(
+              t('plugins.actionFailed', { msg: err?.message || t('plugins.err.INTERNAL_ERROR') })
+            );
           }
         };
         fragment.appendChild(li);
@@ -429,6 +464,20 @@ function locateCurrentInPlaylistDetail() {
     targetRow.classList.remove('locate-flash');
   }, 820);
   return true;
+}
+
+function syncDetailPlayingHighlight() {
+  const pl = getDetailPlaylist();
+  if (!pl) return;
+  syncDetailLocateButton(pl);
+  const playingPath =
+    state.activeQueue.type === 'playlist' && state.activeQueue.id === pl.id
+      ? state.songs[state.currentIndex]?.path || null
+      : null;
+  for (const li of playlistsSongListEl.children) {
+    if (!li.classList.contains('playlists-song-item')) continue;
+    li.classList.toggle('active', Boolean(playingPath && li.dataset.path === playingPath));
+  }
 }
 
 // 详情视图歌曲列表渲染
@@ -582,20 +631,26 @@ function renderPluginContextMenuItems(song) {
       const targetSong = contextSong;
       closeContextMenu();
       if (!targetSong) return;
-      const res = await window.dreamApi.plugins?.invokeContextMenuAction(
-        item.pluginId,
-        item.id,
-        buildContextTrackPayload(targetSong)
-      );
-      if (res && !res.ok) {
-        const code = res.error?.code;
-        const key = code ? `plugins.err.${code}` : '';
-        const translated = key ? t(key) : '';
-        const msg =
-          translated && translated !== key
-            ? translated
-            : res.error?.message || t('plugins.err.INTERNAL_ERROR');
-        showToast(t('plugins.actionFailed', { msg }));
+      try {
+        const res = await window.dreamApi.plugins?.invokeContextMenuAction(
+          item.pluginId,
+          item.id,
+          buildContextTrackPayload(targetSong)
+        );
+        if (res && !res.ok) {
+          const code = res.error?.code;
+          const key = code ? `plugins.err.${code}` : '';
+          const translated = key ? t(key) : '';
+          const msg =
+            translated && translated !== key
+              ? translated
+              : res.error?.message || t('plugins.err.INTERNAL_ERROR');
+          showToast(t('plugins.actionFailed', { msg }));
+        }
+      } catch (err) {
+        showToast(
+          t('plugins.actionFailed', { msg: err?.message || t('plugins.err.INTERNAL_ERROR') })
+        );
       }
     };
     frag.appendChild(btn);
@@ -633,7 +688,10 @@ function openAddToPlaylistSubmenu() {
     btn.onclick = async () => {
       const song = contextSong;
       closeContextMenu();
-      if (song) await addSongToPlaylist(pl, song);
+      if (!song) return;
+      try {
+        await addSongToPlaylist(pl, song);
+      } catch (err) {}
     };
     li.appendChild(btn);
     ctxPlaylistOptions.appendChild(li);
@@ -651,9 +709,12 @@ function openAddToPlaylistSubmenu() {
     const song = contextSong;
     closeContextMenu();
     if (!song) return;
-    const { playlist } = await window.dreamApi.playlists.create();
-    state.playlists.push(playlist);
-    await addSongToPlaylist(playlist, song);
+    try {
+      const res = await window.dreamApi.playlists.create();
+      const playlist = res?.playlist;
+      if (!upsertPlaylistInCache(playlist)) return;
+      await addSongToPlaylist(playlist, song);
+    } catch (err) {}
   };
   liNew.appendChild(btnNew);
   ctxPlaylistOptions.appendChild(liNew);
@@ -662,7 +723,7 @@ function openAddToPlaylistSubmenu() {
   placeContextMenu();
 }
 
-// 添加歌曲到歌单:调用主进程,成功后同步缓存并 toast
+// 添加歌曲到歌单:调用主进程,成功后同步缓存、当前歌单队列并 toast
 async function addSongToPlaylist(pl, song) {
   const payload = {
     path: song.path,
@@ -682,10 +743,26 @@ async function addSongToPlaylist(pl, song) {
     payload.artworkUrl = song.artworkUrl ?? null;
     if (song.pluginMeta) payload.pluginMeta = song.pluginMeta;
   }
-  const res = await window.dreamApi.playlists.addSong(pl.id, payload);
-  if (!res.ok) return;
-  const idx = state.playlists.findIndex((p) => p.id === pl.id);
-  if (idx >= 0 && res.ok) state.playlists[idx] = res.playlist;
+  let res;
+  try {
+    res = await window.dreamApi.playlists.addSong(pl.id, payload);
+  } catch (err) {
+    return;
+  }
+  if (!res || !res.ok) return;
+  if (res.playlist) upsertPlaylistInCache(res.playlist);
+  if (
+    !res.duplicate &&
+    res.playlist &&
+    state.activeQueue.type === 'playlist' &&
+    state.activeQueue.id === pl.id
+  ) {
+    const addedSong =
+      res.playlist.songs.find((s) => s && s.path === song.path) ||
+      res.playlist.songs[res.playlist.songs.length - 1] ||
+      song;
+    appendSongToActivePlaylistQueue(res.playlist, addedSong);
+  }
   showToast(res.duplicate ? t('playlists.duplicate') : t('playlists.added'));
   renderPlaylistsList();
   if (state.playlistsView === 'detail' && state.detailPlaylistId === pl.id) renderDetailSongs();
@@ -695,15 +772,22 @@ async function addSongToPlaylist(pl, song) {
 async function removeSongFromDetail(path) {
   const pl = getDetailPlaylist();
   if (!pl) return;
-  const { ok, playlist } = await window.dreamApi.playlists.removeSong(pl.id, path);
-  if (!ok) return;
-  const idx = state.playlists.findIndex((p) => p.id === pl.id);
-  if (idx >= 0) state.playlists[idx] = playlist;
+  let res;
+  try {
+    res = await window.dreamApi.playlists.removeSong(pl.id, path);
+  } catch (err) {
+    return;
+  }
+  const { ok, playlist } = res || {};
+  if (!ok || !playlist) return;
+  upsertPlaylistInCache(playlist);
   if (state.activeQueue.type === 'playlist' && state.activeQueue.id === pl.id) {
     const playingPath = state.songs[state.currentIndex]?.path;
     const wasPlaying = !audio.paused;
     const stillExists = playlist.songs.some((s) => s.path === playingPath);
-    setQueue(playlist.songs, state.activeQueue);
+    setQueue(playlist.songs, state.activeQueue, {
+      preserveOrder: state.sortMode === 'playlist-order',
+    });
     if (!stillExists && playlist.songs.length > 0) {
       if (wasPlaying) playSong(0);
       else initSongInfo(0);
@@ -731,12 +815,13 @@ async function commitRename() {
   playlistsRenameInput.style.display = 'none';
   if (playlistsDetailMeta) playlistsDetailMeta.style.display = '';
   if (!name || name === pl.name) return;
-  const { ok, playlist } = await window.dreamApi.playlists.rename(pl.id, name);
-  if (!ok) return;
-  const idx = state.playlists.findIndex((p) => p.id === pl.id);
-  if (idx >= 0) state.playlists[idx] = playlist;
-  playlistsDetailName.textContent = playlist.name;
-  renderPlaylistsList(); // 列表视图同步名称
+  try {
+    const res = await window.dreamApi.playlists.rename(pl.id, name);
+    if (!res || !res.ok || !res.playlist) return;
+    upsertPlaylistInCache(res.playlist);
+    playlistsDetailName.textContent = res.playlist.name;
+    renderPlaylistsList(); // 列表视图同步名称
+  } catch (err) {}
 }
 
 function cancelRename() {
@@ -761,8 +846,12 @@ async function confirmDeletePlaylist(id) {
   clearTimeout(deleteConfirmTimer);
   const pl = state.playlists.find((p) => p.id === id);
   if (!pl) return;
-  const { ok } = await window.dreamApi.playlists.delete(id);
-  if (!ok) return;
+  try {
+    const res = await window.dreamApi.playlists.delete(id);
+    if (!res || !res.ok) return;
+  } catch (err) {
+    return;
+  }
   state.playlists = state.playlists.filter((p) => p.id !== id);
   // 当前队列来自被删歌单:切回曲库；若当前曲目不在本地曲库（如在线歌），同步切换曲目避免界面与音频错位
   if (state.activeQueue.type === 'playlist' && state.activeQueue.id === id) {
@@ -804,13 +893,12 @@ function startCardRename(card) {
       renderPlaylistsList();
       return;
     }
-    const { ok, playlist } = await window.dreamApi.playlists.rename(pl.id, name);
-    if (!ok) {
-      renderPlaylistsList();
-      return;
-    }
-    const idx = state.playlists.findIndex((p) => p.id === pl.id);
-    if (idx >= 0) state.playlists[idx] = playlist;
+    try {
+      const res = await window.dreamApi.playlists.rename(pl.id, name);
+      if (res && res.ok && res.playlist) {
+        upsertPlaylistInCache(res.playlist);
+      }
+    } catch (err) {}
     renderPlaylistsList();
   };
   const cancel = () => {
@@ -824,6 +912,7 @@ function startCardRename(card) {
       commit();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       cancel();
     }
   });
@@ -865,21 +954,29 @@ export async function togglePlaylistsDrawer() {
     playlistDrawer.classList.remove('open');
     playlistsDrawer.classList.add('open');
     await loadPlaylists();
+    if (!playlistsDrawer.classList.contains('open')) return;
     renderPlaylistsList();
     if (state.playlistsView === 'detail') renderDetail();
   }
 }
 
+let playlistsEventsBound = false;
+
 export function bindPlaylistsEvents() {
+  if (playlistsEventsBound) return;
+  playlistsEventsBound = true;
+
   // 点击抽屉内部不冒泡到主区域(主区域点击关闭由 playlist.js 统一处理)
   playlistsDrawer.addEventListener('click', (e) => e.stopPropagation());
 
   // 新建歌单(自动命名)
   btnNewPlaylist.onclick = async () => {
-    const { playlist } = await window.dreamApi.playlists.create();
-    state.playlists.push(playlist);
-    renderPlaylistsList();
-    playlistsListEl.scrollTop = playlistsListEl.scrollHeight;
+    try {
+      const res = await window.dreamApi.playlists.create();
+      if (!upsertPlaylistInCache(res?.playlist)) return;
+      renderPlaylistsList();
+      playlistsListEl.scrollTop = playlistsListEl.scrollHeight;
+    } catch (err) {}
   };
 
   // 卡片控件委托:箭头 → 详情视图;重命名/删除按钮 → 对应操作(卡片 onclick 已拦截这些控件,不会误触发播放)
@@ -920,6 +1017,7 @@ export function bindPlaylistsEvents() {
       commitRename();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       cancelRename();
     }
   });
@@ -1008,14 +1106,15 @@ export function bindPlaylistsEvents() {
     if (to === from) return;
     const pl = getDetailPlaylist();
     if (!pl) return;
-    const { ok, playlist } = await window.dreamApi.playlists.reorder(pl.id, from, to);
-    if (!ok) return;
-    const idx = state.playlists.findIndex((p) => p.id === pl.id);
-    if (idx >= 0) state.playlists[idx] = playlist;
-    if (state.activeQueue.type === 'playlist' && state.activeQueue.id === pl.id) {
-      setQueue(playlist.songs, state.activeQueue);
-    }
-    renderDetailSongs();
+    try {
+      const res = await window.dreamApi.playlists.reorder(pl.id, from, to);
+      if (!res || !res.ok || !res.playlist) return;
+      upsertPlaylistInCache(res.playlist);
+      if (state.activeQueue.type === 'playlist' && state.activeQueue.id === pl.id) {
+        setQueue(res.playlist.songs, state.activeQueue, { preserveOrder: true });
+      }
+      renderDetailSongs();
+    } catch (err) {}
   });
 
   // 右侧播放队列右键 → 队列操作 / 添加到歌单
@@ -1074,7 +1173,7 @@ export function bindPlaylistsEvents() {
   });
   window.addEventListener('dreamisle:song-changed', () => {
     if (playlistsDrawer.classList.contains('open') && state.playlistsView === 'detail') {
-      renderDetailSongs();
+      syncDetailPlayingHighlight();
     }
   });
   window.addEventListener('dreamisle:plugins-changed', () => {
@@ -1097,11 +1196,12 @@ export function bindPlaylistsEvents() {
   document.addEventListener('dragover', (e) => {
     if (!state.dragSong) return;
     if (e.clientX < 60 && !playlistsDrawer.classList.contains('open')) {
+      if (state.playlistsView === 'detail') closePlaylistDetail();
       playlistsDrawer.classList.add('open');
       loadPlaylists()
         .then(() => {
+          if (!playlistsDrawer.classList.contains('open')) return;
           renderPlaylistsList();
-          if (state.playlistsView === 'detail') renderDetail();
         })
         .catch(() => {});
       state.dragAutoOpenedDrawer = true;

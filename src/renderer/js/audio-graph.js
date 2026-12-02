@@ -48,18 +48,26 @@ function bindResumeGuards() {
 
 const EQ_RAMP_TIME_CONSTANT = 0.015; // 15ms 指数平滑过渡，切换预设或拖推子零爆音
 
+function rampAudioParam(param, target, now) {
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+  param.setTargetAtTime(target, now, EQ_RAMP_TIME_CONSTANT);
+}
+
 export function applyEqualizerToGraph(eqState = state.equalizer) {
   if (!graph) return;
   const effective = eqState && eqState.enabled ? eqState.gains : FLAT_GAINS;
   const now = graph.ctx.currentTime;
   graph.filters.forEach((node, i) => {
     const targetGain = effective[i] || 0;
-    node.gain.cancelScheduledValues(now);
-    node.gain.setTargetAtTime(targetGain, now, EQ_RAMP_TIME_CONSTANT);
+    rampAudioParam(node.gain, targetGain, now);
   });
   const targetPreamp = Math.pow(10, computePreampDb(effective) / 20);
-  graph.preampNode.gain.cancelScheduledValues(now);
-  graph.preampNode.gain.setTargetAtTime(targetPreamp, now, EQ_RAMP_TIME_CONSTANT);
+  rampAudioParam(graph.preampNode.gain, targetPreamp, now);
   resumeAudioGraph();
 }
 
@@ -99,6 +107,9 @@ export function ensureAudioGraph() {
     built.createMediaElementSource(audio).connect(filters[0]);
 
     graph = { ctx: built, filters, preampNode, analyser };
+    built.addEventListener('statechange', () => {
+      if (built.state === 'suspended' && !audio.paused) resumeAudioGraph();
+    });
     bindResumeGuards();
     applyEqualizerToGraph(state.equalizer);
     resumeAudioGraph();

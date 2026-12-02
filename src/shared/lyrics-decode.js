@@ -66,29 +66,72 @@ function toUint8Array(input) {
   return new Uint8Array(0);
 }
 
-// 检测无 BOM 的 UTF-16LE / UTF-16BE（LRC 含大量 ASCII 时间戳，奇偶位 NUL 字节分布极不对称）
+function isValidUtf16AsciiByte(b) {
+  return b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e);
+}
+
+// 检测无 BOM 的 UTF-16LE / UTF-16BE（LRC 含 ASCII 时间戳与换行，奇偶位 NUL 字节分布极不对称）
 function detectUtf16WithoutBom(bytes) {
   if (bytes.length < 4) return null;
   const sampleLen = Math.min(bytes.length, 4096) & ~1;
   let evenZero = 0;
   let oddZero = 0;
-  let evenAscii = 0;
-  let oddAscii = 0;
+  let leAsciiPairs = 0;
+  let beAsciiPairs = 0;
 
   for (let i = 0; i < sampleLen; i += 2) {
     const b0 = bytes[i];
     const b1 = bytes[i + 1];
-    if (b0 === 0) evenZero++;
-    else if (b0 >= 0x09 && b0 <= 0x7e) evenAscii++;
-    if (b1 === 0) oddZero++;
-    else if (b1 >= 0x09 && b1 <= 0x7e) oddAscii++;
+    if (b0 === 0) {
+      evenZero++;
+      if (isValidUtf16AsciiByte(b1)) beAsciiPairs++;
+    }
+    if (b1 === 0) {
+      oddZero++;
+      if (isValidUtf16AsciiByte(b0)) leAsciiPairs++;
+    }
   }
 
   const totalZero = evenZero + oddZero;
-  if (totalZero / sampleLen < 0.2) return null;
-  if (oddZero >= evenZero * 4 && evenAscii >= oddZero * 0.5) return 'utf-16le';
-  if (evenZero >= oddZero * 4 && oddAscii >= evenZero * 0.5) return 'utf-16be';
-  return null;
+  if (totalZero < 2) return null;
+
+  let candidate = null;
+  if (oddZero >= 2 && oddZero >= evenZero * 4 && leAsciiPairs >= oddZero * 0.5) {
+    if (totalZero / sampleLen >= 0.03 || leAsciiPairs >= 4) {
+      candidate = 'utf-16le';
+    }
+  } else if (evenZero >= 2 && evenZero >= oddZero * 4 && beAsciiPairs >= evenZero * 0.5) {
+    if (totalZero / sampleLen >= 0.03 || beAsciiPairs >= 4) {
+      candidate = 'utf-16be';
+    }
+  }
+  if (!candidate) return null;
+
+  // 高 NUL 占比（>= 20%）可直接认定；低 NUL 占比（如长句纯 CJK UTF-16 歌词）再校验解码文本可读性
+  if (totalZero / sampleLen >= 0.2) return candidate;
+
+  const dec = getDecoder(candidate, false);
+  if (!dec) return null;
+  const sampleText = dec.decode(bytes.subarray(0, sampleLen));
+  if (sampleText.match(LRC_TIMESTAMP_RE)) return candidate;
+
+  let readable = 0;
+  for (let i = 0; i < sampleText.length; i++) {
+    const code = sampleText.charCodeAt(i);
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x3000 && code <= 0x30ff) ||
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      readable++;
+    }
+  }
+  return sampleText.length > 0 && readable / sampleText.length >= 0.85 ? candidate : null;
 }
 
 function scoreGb18030Bytes(bytes) {
@@ -262,13 +305,15 @@ function scoreEucKrBytes(bytes) {
       break;
     }
     const b1 = bytes[i + 1];
+    const validCp949Trail =
+      (b1 >= 0x41 && b1 <= 0x5a) || (b1 >= 0x61 && b1 <= 0x7a) || (b1 >= 0x81 && b1 <= 0xfe);
     if (b0 >= 0xb0 && b0 <= 0xc8 && b1 >= 0xa1 && b1 <= 0xfe) {
       // KS X 1001 常用韩文音节
       score += 1.4;
     } else if (b0 >= 0xa1 && b0 <= 0xac && b1 >= 0xa1 && b1 <= 0xfe) {
       score += 1.0;
-    } else if (b0 >= 0x81 && b0 <= 0xfe && b1 >= 0x41 && b1 <= 0xfe) {
-      // CP949/UHC 扩展韩文音节
+    } else if (b0 >= 0x81 && b0 <= 0xfe && validCp949Trail) {
+      // CP949/UHC 扩展韩文音节（合法尾字节排除 0x5B..0x60 与 0x7B..0x80）
       score += 0.4;
     } else {
       score -= 6;
@@ -444,12 +489,16 @@ export function decodeLyricsBuffer(input) {
     return stripLeadingBom(dec ? dec.decode(bytes.subarray(3)) : '');
   }
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const payload = bytes.subarray(2);
+    const evenBytes = payload.length % 2 === 0 ? payload : payload.subarray(0, payload.length - 1);
     const dec = getDecoder('utf-16le', false);
-    return stripLeadingBom(dec ? dec.decode(bytes.subarray(2)) : '');
+    return stripLeadingBom(dec ? dec.decode(evenBytes) : '');
   }
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const payload = bytes.subarray(2);
+    const evenBytes = payload.length % 2 === 0 ? payload : payload.subarray(0, payload.length - 1);
     const dec = getDecoder('utf-16be', false);
-    return stripLeadingBom(dec ? dec.decode(bytes.subarray(2)) : '');
+    return stripLeadingBom(dec ? dec.decode(evenBytes) : '');
   }
 
   // 2. 无 BOM UTF-16 检测

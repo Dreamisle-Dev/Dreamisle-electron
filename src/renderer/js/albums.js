@@ -78,6 +78,7 @@ let searchQuery = '';
 
 // 专辑来源切换：'local' 表示本地曲库，其余值为已启用的 music-source 插件 ID
 const PLUGIN_BROWSE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_PLUGIN_ALBUM_TRACKS_CACHE = 50;
 let activeSource = 'local';
 let userPickedSource = false;
 let pluginAlbumsLoading = false;
@@ -88,6 +89,23 @@ let lastRunningSourceIdsKey = '';
 const pluginBrowseAlbumsCache = new Map(); // pluginId -> { items, fetchedAt }
 const pluginAlbumTracksCache = new Map(); // albumKey -> { songs, year, artworkUrl }
 const pluginAlbumTracksInflight = new Map(); // albumKey -> Promise<Song[]>
+
+function getPluginAlbumTracksCache(key) {
+  if (!pluginAlbumTracksCache.has(key)) return undefined;
+  const hit = pluginAlbumTracksCache.get(key);
+  pluginAlbumTracksCache.delete(key);
+  pluginAlbumTracksCache.set(key, hit);
+  return hit;
+}
+
+function setPluginAlbumTracksCache(key, value) {
+  pluginAlbumTracksCache.delete(key);
+  pluginAlbumTracksCache.set(key, value);
+  while (pluginAlbumTracksCache.size > MAX_PLUGIN_ALBUM_TRACKS_CACHE) {
+    const oldestKey = pluginAlbumTracksCache.keys().next().value;
+    pluginAlbumTracksCache.delete(oldestKey);
+  }
+}
 
 let pos = 0;
 let target = 0;
@@ -117,13 +135,14 @@ let lastScrubAt = 0;
 
 // 动画与防抖计时器
 let rafId = 0;
+let scrubRaf = 0;
 let lastFrameAt = 0;
 let metaTimer = null;
 let idlePrewarmTimer = null;
 let clickFlipTimer = null;
 let lastCenterClickAt = 0;
 let lastCenterClickIdx = -1;
-let resizeTimer = null;
+let resizeTimer = 0;
 
 // 固定 DOM 卡片池
 let poolInitialized = false;
@@ -192,7 +211,7 @@ function normalizePluginAlbum(pluginId, raw) {
   if (!raw || !raw.id) return null;
   const albumId = String(raw.id);
   const key = `plugin:${pluginId}:album:${albumId}`;
-  const cached = pluginAlbumTracksCache.get(key);
+  const cached = getPluginAlbumTracksCache(key);
   return {
     key,
     source: 'plugin',
@@ -486,12 +505,14 @@ function pumpCoverQueue() {
       .then(async (url) => {
         if (gen !== openGeneration || !isAlbumsOpen()) {
           revokeIfBlob(url);
+          if (coverCache.get(album.key)?.status === 'loading') coverCache.delete(album.key);
           return;
         }
         // 先在后台解完 320px 位图再挂到 DOM，避免刚切换 src 时露出半帧底色
         if (url) await warmDecodeCover(album.key, url);
         if (gen !== openGeneration || !isAlbumsOpen()) {
           revokeIfBlob(url);
+          if (coverCache.get(album.key)?.status === 'loading') coverCache.delete(album.key);
           return;
         }
         const entry = { status: 'ready', url };
@@ -503,11 +524,16 @@ function pumpCoverQueue() {
           applyCoverToSlot(slot, entry, false);
         }
       })
+      .catch(() => {
+        if (coverCache.get(album.key)?.status === 'loading') {
+          coverCache.delete(album.key);
+        }
+      })
       .finally(() => {
         activeCoverLoads--;
-        if (gen === openGeneration && isAlbumsOpen()) {
+        if (isAlbumsOpen()) {
           pumpCoverQueue();
-          scheduleIdlePrewarm(80);
+          if (gen === openGeneration) scheduleIdlePrewarm(80);
         }
       });
   }
@@ -551,6 +577,7 @@ function runIdlePrewarmStep() {
       .then(async (url) => {
         if (gen !== openGeneration || !isAlbumsOpen()) {
           revokeIfBlob(url);
+          if (coverCache.get(album.key)?.status === 'loading') coverCache.delete(album.key);
           return;
         }
         if (url && Math.abs(candidateIdx - pos) <= MOUNT_RADIUS + LOOKAHEAD_COUNT) {
@@ -558,6 +585,7 @@ function runIdlePrewarmStep() {
         }
         if (gen !== openGeneration || !isAlbumsOpen()) {
           revokeIfBlob(url);
+          if (coverCache.get(album.key)?.status === 'loading') coverCache.delete(album.key);
           return;
         }
         const entry = { status: 'ready', url };
@@ -569,11 +597,16 @@ function runIdlePrewarmStep() {
           applyCoverToSlot(slot, entry, false);
         }
       })
+      .catch(() => {
+        if (coverCache.get(album.key)?.status === 'loading') {
+          coverCache.delete(album.key);
+        }
+      })
       .finally(() => {
         activeCoverLoads--;
-        if (gen !== openGeneration || !isAlbumsOpen()) return;
+        if (!isAlbumsOpen()) return;
         if (pendingCoverQueue.length > 0) pumpCoverQueue();
-        else scheduleIdlePrewarm(80);
+        else if (gen === openGeneration) scheduleIdlePrewarm(80);
       });
   }
 }
@@ -637,7 +670,7 @@ async function ensurePluginAlbumTracks(album, { force = false } = {}) {
     }
     const year = detailAlbum?.year ?? album.year ?? null;
     const artworkUrl = detailAlbum?.artworkUrl || album.artworkUrl || null;
-    pluginAlbumTracksCache.set(album.key, { songs: tracks, year, artworkUrl });
+    setPluginAlbumTracksCache(album.key, { songs: tracks, year, artworkUrl });
     album.songs = tracks;
     album.tracksLoaded = true;
     album.tracksError = null;
@@ -683,6 +716,8 @@ async function playAlbumAt(album, trackIndex = 0) {
       slotNow.boundBackKey = null;
       ensureBackTracklist(slotNow, album);
     }
+  } else if (btnAlbumPlay) {
+    btnAlbumPlay.disabled = false;
   }
 
   if (!Array.isArray(album.songs) || album.songs.length === 0) {
@@ -712,7 +747,13 @@ function handlePrimaryAlbumAction() {
       if (state.currentIndex === -1 && state.songs.length > 0) playSong(0);
       else if (state.songs.length > 0) {
         updatePlayButton(true);
-        audio.play().catch(() => updatePlayButton(false));
+        audio.play().catch(() => {
+          updatePlayButton(false);
+          if (isAlbumsOpen()) {
+            syncDockControls();
+            syncAllCardStates();
+          }
+        });
       }
     } else {
       audio.pause();
@@ -879,6 +920,20 @@ function initCardPool() {
       lastShade: '',
       lastRefShade: '',
     };
+
+    slot.frontImg.addEventListener('error', () => {
+      if (!slot.frontImg.getAttribute('src')) return;
+      setSlotCoverState(slot, 'empty');
+      slot.frontImg.removeAttribute('src');
+      slot.frontImg.classList.remove('loaded');
+      slot.reflImg.removeAttribute('src');
+      slot.reflImg.classList.remove('loaded');
+    });
+    slot.reflImg.addEventListener('error', () => {
+      if (!slot.reflImg.getAttribute('src')) return;
+      slot.reflImg.removeAttribute('src');
+      slot.reflImg.classList.remove('loaded');
+    });
 
     slot.tracksList.addEventListener(
       'wheel',
@@ -1499,21 +1554,20 @@ async function loadPluginAlbums(
       }
     }
 
-    if (
-      rawItems.length === 0 &&
-      userRes.status === 'fulfilled' &&
-      userRes.value &&
-      !userRes.value.ok &&
-      homeRes.status === 'fulfilled' &&
-      homeRes.value &&
-      !homeRes.value.ok
-    ) {
-      pluginAlbumsError = homeRes.value.error?.message || userRes.value.error?.message;
-      showAlbumsStatus(pluginAlbumsError || t('albums.pluginEmpty'));
+    const userFailed = userRes.status === 'rejected' || !userRes.value?.ok;
+    const homeFailed = homeRes.status === 'rejected' || !homeRes.value?.ok;
+    if (rawItems.length === 0 && userFailed && homeFailed) {
+      const errMsg =
+        (homeRes.status === 'rejected' ? homeRes.reason?.message : homeRes.value?.error?.message) ||
+        (userRes.status === 'rejected' ? userRes.reason?.message : userRes.value?.error?.message);
+      pluginAlbumsError = errMsg || t('albums.pluginEmpty');
+      showAlbumsStatus(pluginAlbumsError);
       return;
     }
 
-    pluginBrowseAlbumsCache.set(pluginId, { items: rawItems, fetchedAt: Date.now() });
+    if (rawItems.length > 0 || (!userFailed && !homeFailed)) {
+      pluginBrowseAlbumsCache.set(pluginId, { items: rawItems, fetchedAt: Date.now() });
+    }
     const normalized = rawItems.map((a) => normalizePluginAlbum(pluginId, a)).filter(Boolean);
     const playingCard = buildPlayingPluginAlbumFallback(pluginId);
     if (playingCard && !normalized.some((a) => a.albumId === playingCard.albumId)) {
@@ -1580,7 +1634,11 @@ function rebuildAlbums({ preferKey = null, focusCurrent = false, forceRemote = f
         return (
           name.includes(q) ||
           artist.includes(q) ||
-          album.songs.some((s) => s.title.toLowerCase().includes(q))
+          album.songs.some((s) =>
+            String(s.title || '')
+              .toLowerCase()
+              .includes(q)
+          )
         );
       })
     : localAll;
@@ -1651,12 +1709,23 @@ export function closeAlbums() {
   pluginAlbumsLoading = false;
   if (btnAlbumPlay) btnAlbumPlay.disabled = false;
   stopLoop();
+  if (scrubRaf) {
+    cancelAnimationFrame(scrubRaf);
+    scrubRaf = 0;
+  }
+  clearTimeout(resizeTimer);
+  resizeTimer = 0;
   clearTimeout(clickFlipTimer);
   clearTimeout(metaTimer);
   clearTimeout(idlePrewarmTimer);
   clearTimeout(pluginSearchTimer);
   pluginSearchTimer = null;
   scrubbing = false;
+  pointerDown = false;
+  dragging = false;
+  dragMoved = false;
+  activePointerId = null;
+  albumsViewport?.classList.remove('dragging');
   document.body.classList.remove('albums-open');
   albumsOverlay.classList.remove('open');
   albumsOverlay.setAttribute('aria-hidden', 'true');
@@ -1872,7 +1941,6 @@ export function bindAlbumsEvents() {
   );
 
   // 底部经典滑轨拖动：走 rAF 合并渲染，拖动中持续按方向预加载落点封面
-  let scrubRaf = 0;
   albumsScrubber.addEventListener('input', () => {
     if (filteredAlbums.length <= 1) return;
     scrubbing = true;
@@ -1894,6 +1962,7 @@ export function bindAlbumsEvents() {
     if (!scrubRaf) {
       scrubRaf = requestAnimationFrame(() => {
         scrubRaf = 0;
+        if (!isAlbumsOpen()) return;
         layoutCoverFlow();
       });
     }
@@ -1979,6 +2048,8 @@ export function bindAlbumsEvents() {
     if (!isAlbumsOpen()) return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      if (!isAlbumsOpen()) return;
       measureStageMetrics();
       layoutCoverFlow();
     }, 60);

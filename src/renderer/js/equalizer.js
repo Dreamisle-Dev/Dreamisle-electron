@@ -27,10 +27,12 @@ import {
 } from './dom.js';
 import { state } from './state.js';
 import { showSyncToast } from './helpers.js';
-import { ensureAudioGraph, applyEqualizerToGraph, resumeAudioGraph } from './audio-graph.js';
+import { ensureAudioGraph, applyEqualizerToGraph } from './audio-graph.js';
 
 let eqWarnedFailure = false; // 建图失败只提示一次，避免反复弹 toast
 let eqUiBuilt = false;
+let eqEventsBound = false;
+let persistEqTimer = null;
 
 let faderInputs = [];
 let faderValues = [];
@@ -50,9 +52,24 @@ function ensureGraphForEq() {
   return Boolean(g);
 }
 
-// 每次改动都写主进程。写的是 electron-store 的 JSON，和小节里的歌词样式滑块同款。
-function commit() {
+function persistEqNow() {
+  clearTimeout(persistEqTimer);
+  persistEqTimer = null;
   window.dreamApi.setEqualizer(state.equalizer).catch(() => {});
+}
+
+function schedulePersistEq() {
+  clearTimeout(persistEqTimer);
+  persistEqTimer = setTimeout(() => {
+    persistEqTimer = null;
+    window.dreamApi.setEqualizer(state.equalizer).catch(() => {});
+  }, 150);
+}
+
+// 拖动推子时立即生效音频图与 UI，主进程写盘防抖 150ms 并在 change 时立即落盘
+function commit({ debouncePersist = false } = {}) {
+  if (debouncePersist) schedulePersistEq();
+  else persistEqNow();
   if (state.equalizer.enabled) ensureGraphForEq();
   applyEqualizerToGraph(state.equalizer);
   syncEqUi();
@@ -63,11 +80,11 @@ function setEnabled(enabled) {
   commit();
 }
 
-function setGain(index, value) {
+function setGain(index, value, { debouncePersist = false } = {}) {
   state.equalizer.gains[index] = value;
   // 一动手就是明确想听效果：自动开启。否则拖了半天没反应，看起来像坏了。
   state.equalizer.enabled = true;
-  commit();
+  commit({ debouncePersist });
 }
 
 function getPluginEqPresets() {
@@ -79,8 +96,7 @@ function applyPreset(id) {
   const preset =
     EQ_PRESETS.find((p) => p.id === id) || getPluginEqPresets().find((p) => p.fullId === id);
   if (!preset) return;
-  state.equalizer.gains = [...preset.gains];
-  state.equalizer.enabled = true;
+  state.equalizer = normalizeEq({ enabled: true, gains: preset.gains });
   commit();
 }
 
@@ -99,6 +115,7 @@ function formatDb(value) {
 }
 
 function buildFaders() {
+  if (!eqFadersEl) return;
   eqFadersEl.innerHTML = '';
   faderInputs = [];
   faderValues = [];
@@ -138,6 +155,7 @@ function buildFaders() {
 // 预设胶囊的文案来自 i18n，切换语言或插件 EQ 预设变更后重建
 export function renderEqPresets() {
   ensureEqUiBuilt();
+  if (!eqPresetsEl) return;
   eqPresetsEl.innerHTML = '';
   for (const preset of EQ_PRESETS) {
     const btn = document.createElement('button');
@@ -220,17 +238,24 @@ export function syncEqUi() {
   if (currentId === 'custom') {
     matchedPluginPreset =
       getPluginEqPresets().find(
-        (p) => Array.isArray(p.gains) && p.gains.every((g, i) => g === gains[i])
+        (p) =>
+          Array.isArray(p.gains) &&
+          p.gains.length === gains.length &&
+          p.gains.every((g, i) => g === gains[i])
       ) || null;
     if (matchedPluginPreset) currentId = matchedPluginPreset.fullId;
   }
 
-  eqEnableSwitch.classList.toggle('active', enabled);
-  eqEnableSwitch.setAttribute('aria-checked', String(enabled));
+  if (eqEnableSwitch) {
+    eqEnableSwitch.classList.toggle('active', enabled);
+    eqEnableSwitch.setAttribute('aria-checked', String(enabled));
+  }
 
-  eqPresetsEl.querySelectorAll('.eq-preset').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.preset === currentId);
-  });
+  if (eqPresetsEl) {
+    eqPresetsEl.querySelectorAll('.eq-preset').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.preset === currentId);
+    });
+  }
 
   faderInputs.forEach((input, i) => {
     const gain = gains[i];
@@ -239,7 +264,7 @@ export function syncEqUi() {
     const pos = ((EQ_GAIN_LIMIT - gain) / (2 * EQ_GAIN_LIMIT)) * 100;
     input.style.setProperty('--eq-a', `${Math.min(pos, 50)}%`);
     input.style.setProperty('--eq-b', `${Math.max(pos, 50)}%`);
-    faderValues[i].textContent = formatDb(gain);
+    if (faderValues[i]) faderValues[i].textContent = formatDb(gain);
   });
 
   const name = matchedPluginPreset
@@ -250,13 +275,13 @@ export function syncEqUi() {
         ? t('settings.eqCustom')
         : t(`eq.preset.${currentId}`);
   const statusText = t('settings.eqCurrent', { name });
-  eqStatusEl.textContent = statusText;
+  if (eqStatusEl) eqStatusEl.textContent = statusText;
 
   // 前级读数按**实际生效**的曲线算：关闭时推的是平直，读数就该是 0dB，
   // 否则会写着「自动前级 −6dB」却什么都没发生
   const preamp = computePreampDb(enabled ? gains : FLAT_GAINS);
   const preampShort = t('settings.eqPreamp', { v: formatDb(preamp) });
-  eqPreampEl.textContent = `${preampShort} · ${t('settings.eqPreampHint')}`;
+  if (eqPreampEl) eqPreampEl.textContent = `${preampShort} · ${t('settings.eqPreampHint')}`;
 
   syncEqCurves(gains, enabled, statusText, preampShort);
 }
@@ -272,20 +297,34 @@ export function initEqualizer(rawEq) {
 }
 
 export function bindEqEvents() {
-  eqEnableSwitch.addEventListener('click', () => setEnabled(!state.equalizer.enabled));
-  eqResetBtn.addEventListener('click', resetEq);
+  if (eqEventsBound) return;
+  eqEventsBound = true;
+
+  if (eqEnableSwitch) {
+    eqEnableSwitch.addEventListener('click', () => setEnabled(!state.equalizer.enabled));
+  }
+  if (eqResetBtn) {
+    eqResetBtn.addEventListener('click', resetEq);
+  }
 
   // 推子是动态生成的，事件委托到容器上；双击任意频段推子快速归零
-  eqFadersEl.addEventListener('input', (e) => {
-    const input = e.target;
-    if (!input.classList || !input.classList.contains('eq-fader')) return;
-    setGain(Number(input.dataset.index), Number(input.value));
-  });
-  eqFadersEl.addEventListener('dblclick', (e) => {
-    const input = e.target;
-    if (!input.classList || !input.classList.contains('eq-fader')) return;
-    setGain(Number(input.dataset.index), 0);
-  });
+  if (eqFadersEl) {
+    eqFadersEl.addEventListener('input', (e) => {
+      const input = e.target;
+      if (!input.classList || !input.classList.contains('eq-fader')) return;
+      setGain(Number(input.dataset.index), Number(input.value), { debouncePersist: true });
+    });
+    eqFadersEl.addEventListener('change', (e) => {
+      const input = e.target;
+      if (!input.classList || !input.classList.contains('eq-fader')) return;
+      if (persistEqTimer) persistEqNow();
+    });
+    eqFadersEl.addEventListener('dblclick', (e) => {
+      const input = e.target;
+      if (!input.classList || !input.classList.contains('eq-fader')) return;
+      setGain(Number(input.dataset.index), 0);
+    });
+  }
 
   // 插件贡献的 EQ 预设变化时实时同步胶囊列表
   window.addEventListener('dreamisle:plugin-contributions-changed', () => {
@@ -293,7 +332,4 @@ export function bindEqEvents() {
     renderEqPresets();
     syncEqUi();
   });
-
-  // 播放时兜底唤醒共享 AudioContext（audio-graph 内也已监听，这里保留兼容）
-  resumeAudioGraph();
 }

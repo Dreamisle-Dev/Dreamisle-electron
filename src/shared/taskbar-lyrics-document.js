@@ -15,20 +15,32 @@ export function buildLyricDocument(song, lines) {
     album: song?.album || null,
     duration: Number.isFinite(song?.duration) ? song.duration : null,
     isStatic: !!list[0]?.isStatic,
-    lines: list.map((line) => ({
-      time: Number(line.time) || 0,
-      text: line.text || '',
-      translation: line.translation || '',
-      ...(Array.isArray(line.words) && line.words.length > 0
-        ? {
-            words: line.words.map((w) => ({
-              time: Number(w.time) || 0,
-              endTime: Number(w.endTime) || Number(w.time) || 0,
-              text: typeof w.text === 'string' ? w.text : '',
-            })),
-          }
-        : {}),
-    })),
+    lines: list.map((line) => {
+      const rawTime = Number(line?.time);
+      const safeTime = Number.isFinite(rawTime) ? Math.max(0, rawTime) : 0;
+      return {
+        time: safeTime,
+        text: line?.text || '',
+        translation: line?.translation || '',
+        ...(Array.isArray(line?.words) && line.words.length > 0
+          ? {
+              words: line.words.map((w) => {
+                const rawWordTime = Number(w?.time);
+                const wordTime = Number.isFinite(rawWordTime) ? Math.max(0, rawWordTime) : 0;
+                const rawEndTime = Number(w?.endTime);
+                const wordEndTime = Number.isFinite(rawEndTime)
+                  ? Math.max(wordTime, rawEndTime)
+                  : wordTime;
+                return {
+                  time: wordTime,
+                  endTime: wordEndTime,
+                  text: typeof w?.text === 'string' ? w.text : '',
+                };
+              }),
+            }
+          : {}),
+      };
+    }),
   };
 }
 
@@ -38,10 +50,14 @@ export function buildLyricDocument(song, lines) {
  * strip's local clock has a usable value even before the audio element reports.
  */
 export function buildPlaybackState(song, { currentTimeSec = 0, playing = false, rate = 1 } = {}) {
+  const rawSec = Number(currentTimeSec);
+  const safeSec = Number.isFinite(rawSec) ? Math.max(0, rawSec) : 0;
+  const rawRate = Number(rate);
+  const safeRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
   return {
     songPath: song?.path ?? null,
-    currentTimeMs: Math.round((Number(currentTimeSec) || 0) * 1000),
+    currentTimeMs: Math.round(safeSec * 1000),
     playing: !!playing,
-    rate: Number(rate) || 1,
+    rate: safeRate,
   };
 }
