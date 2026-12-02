@@ -1,4 +1,4 @@
-import { store, getMusicFolders } from './store.js';
+import { store, getMusicFolders, sanitizePluginMeta } from './store.js';
 import { getMainWindow } from './window.js';
 import { t } from '../shared/i18n.js';
 import {
@@ -13,10 +13,25 @@ const KEY = 'playlists';
 const MAX_PLAYLISTS = 500;
 const MAX_SONGS_PER_PLAYLIST = 10000;
 
-// 读取全部歌单(存储损坏时按空列表处理)
+function normalizePlaylistPathKey(p) {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+// 读取全部歌单(存储损坏时过滤非法项并保证 songs 为数组)
 export function loadPlaylists() {
   const raw = store.get(KEY);
-  return Array.isArray(raw) ? raw : [];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (p) => p && typeof p === 'object' && !Array.isArray(p) && typeof p.id === 'string' && p.id
+    )
+    .map((p) => ({
+      ...p,
+      name: typeof p.name === 'string' ? p.name : '',
+      songs: Array.isArray(p.songs)
+        ? p.songs.filter((s) => s && typeof s === 'object' && typeof s.path === 'string' && s.path)
+        : [],
+    }));
 }
 
 function savePlaylists(playlists) {
@@ -98,9 +113,11 @@ function sanitizePlaylistSong(song) {
   if (Number.isInteger(song.trackNo) && song.trackNo > 0) entry.trackNo = song.trackNo;
   if (Number.isInteger(song.discNo) && song.discNo > 0) entry.discNo = song.discNo;
   if (Number.isInteger(song.year) && song.year > 1900 && song.year < 2200) entry.year = song.year;
-  if (Number.isFinite(song.bitrate)) entry.bitrate = song.bitrate;
-  if (Number.isFinite(song.sampleRate)) entry.sampleRate = song.sampleRate;
-  if (Number.isFinite(song.bitsPerSample)) entry.bitsPerSample = song.bitsPerSample;
+  if (Number.isFinite(song.bitrate) && song.bitrate > 0) entry.bitrate = song.bitrate;
+  if (Number.isFinite(song.sampleRate) && song.sampleRate > 0) entry.sampleRate = song.sampleRate;
+  if (Number.isFinite(song.bitsPerSample) && song.bitsPerSample > 0) {
+    entry.bitsPerSample = song.bitsPerSample;
+  }
   if (typeof song.codec === 'string') entry.codec = song.codec.slice(0, 64);
 
   const parsedPlugin = parsePluginTrackUri(song.path);
@@ -111,9 +128,8 @@ function sanitizePlaylistSong(song) {
     if (typeof song.artworkUrl === 'string' && /^https?:\/\//i.test(song.artworkUrl)) {
       entry.artworkUrl = song.artworkUrl.slice(0, 2048);
     }
-    if (song.pluginMeta && typeof song.pluginMeta === 'object' && !Array.isArray(song.pluginMeta)) {
-      entry.pluginMeta = song.pluginMeta;
-    }
+    const safeMeta = sanitizePluginMeta(song.pluginMeta);
+    if (safeMeta) entry.pluginMeta = safeMeta;
   }
   return entry;
 }
@@ -155,6 +171,7 @@ function reorderPlaylist(id, from, to) {
   const pl = playlists.find((p) => p.id === id);
   if (!pl || from < 0 || from >= pl.songs.length || to < 0 || to >= pl.songs.length)
     return { ok: false, playlist: null };
+  if (from === to) return { ok: true, playlist: pl };
   const [moved] = pl.songs.splice(from, 1);
   pl.songs.splice(to, 0, moved);
   savePlaylists(playlists);
@@ -163,14 +180,18 @@ function reorderPlaylist(id, from, to) {
 
 function prunePlaylists(validPaths) {
   const valid = new Set(
-    Array.isArray(validPaths) ? validPaths.filter((p) => typeof p === 'string') : []
+    Array.isArray(validPaths)
+      ? validPaths.filter((p) => typeof p === 'string').map(normalizePlaylistPathKey)
+      : []
   );
   const playlists = loadPlaylists();
   let pruned = 0;
   for (const pl of playlists) {
     const before = pl.songs.length;
     // 在线插件曲目（dream-track://）不随本地文件夹同步被误清理
-    pl.songs = pl.songs.filter((s) => isPluginTrackUri(s.path) || valid.has(s.path));
+    pl.songs = pl.songs.filter(
+      (s) => isPluginTrackUri(s.path) || valid.has(normalizePlaylistPathKey(s.path))
+    );
     pruned += before - pl.songs.length;
   }
   if (pruned > 0) savePlaylists(playlists);

@@ -8,8 +8,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_WIDTH = 1200;
 const DEFAULT_HEIGHT = 760;
+const MIN_WIDTH = 800;
+const MIN_HEIGHT = 600;
 const WINDOW_BOUNDS_KEY = 'mainWindowBounds';
 const BOUNDS_SAVE_DELAY_MS = 500;
+const skipTray = process.argv.includes('--no-tray');
 
 let mainWindow = null;
 
@@ -47,10 +50,12 @@ function resolveSavedBounds(saved) {
   if (!display) return null;
 
   // 窗口比当前显示器还大时收窄，并把窗口整体夹回工作区，
-  // 避免恢复出一个上下/左右都够不着的窗口。
+  // 同时保证不低于最小窗口尺寸，避免恢复出一个上下/左右都够不着或过小的窗口。
   const { workArea } = display;
-  const width = Math.min(Math.max(1, Math.round(saved.width)), workArea.width);
-  const height = Math.min(Math.max(1, Math.round(saved.height)), workArea.height);
+  const minWidth = Math.min(MIN_WIDTH, workArea.width);
+  const minHeight = Math.min(MIN_HEIGHT, workArea.height);
+  const width = Math.min(Math.max(minWidth, Math.round(saved.width)), workArea.width);
+  const height = Math.min(Math.max(minHeight, Math.round(saved.height)), workArea.height);
   return {
     x: Math.min(Math.max(Math.round(saved.x), workArea.x), workArea.x + workArea.width - width),
     y: Math.min(Math.max(Math.round(saved.y), workArea.y), workArea.y + workArea.height - height),
@@ -97,24 +102,34 @@ export function flushWindowBounds() {
 }
 
 export function createWindow({ onFirstShow } = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return mainWindow;
+  }
+
   // 窗口重置时清空状态
   isMiniMode = false;
   normalBounds = null;
   wasMaximized = false;
 
   const savedBounds = resolveSavedBounds(store.get(WINDOW_BOUNDS_KEY));
-  // 默认窗口比旧版更高；小屏（如 768p）按工作区高度收敛，避免超出屏幕
+  // 默认窗口比旧版更高；小屏（如 768p）按工作区宽高收敛，避免超出屏幕
   const { workArea } = screen.getPrimaryDisplay();
-  const defaultHeight = Math.min(DEFAULT_HEIGHT, Math.max(700, workArea.height - 40));
+  const minW = Math.min(MIN_WIDTH, workArea.width);
+  const minH = Math.min(MIN_HEIGHT, workArea.height);
+  const defaultWidth = Math.min(DEFAULT_WIDTH, Math.max(minW, workArea.width - 40));
+  const defaultHeight = Math.min(DEFAULT_HEIGHT, Math.max(minH, workArea.height - 40));
   // 底色与 tokens.css 的 --base 对齐，避免浅色主题下首帧闪纯黑
   const backgroundColor = nativeTheme.shouldUseDarkColors ? '#301c34' : '#f3eef6';
 
   mainWindow = new BrowserWindow({
-    width: savedBounds ? savedBounds.width : DEFAULT_WIDTH,
+    width: savedBounds ? savedBounds.width : defaultWidth,
     height: savedBounds ? savedBounds.height : defaultHeight,
     ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : {}),
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     show: false,
     titleBarStyle: 'hidden', // 隐藏默认系统标题栏；macOS 上保留红黄绿按钮
     backgroundColor,
@@ -158,13 +173,29 @@ export function createWindow({ onFirstShow } = {}) {
   // 极端 GPU 驱动下若 ready-to-show 迟迟未到，1.5s 后兜底显示窗口
   revealFallbackTimer = setTimeout(revealWindow, 1500);
 
-  mainWindow.loadFile(mainHtmlPath);
+  mainWindow.loadFile(mainHtmlPath).catch((err) => {
+    console.error('[Dreamisle] failed to load main window:', err);
+  });
 
   mainWindow.on('close', (event) => {
     if (!app.isQuitting) {
       // 关窗只是隐藏到托盘，这里先把最后一次尺寸/位置落盘
       flushWindowBounds();
+      // 非 macOS 且启用 --no-tray 时没有托盘可唤回，允许正常关窗退出
+      if (skipTray && process.platform !== 'darwin') {
+        return true;
+      }
       event.preventDefault();
+      // macOS 全屏态直接 hide 会留下黑屏空间，先退出全屏再隐藏
+      if (process.platform === 'darwin' && mainWindow.isFullScreen()) {
+        mainWindow.once('leave-full-screen', () => {
+          if (mainWindow && !mainWindow.isDestroyed() && !app.isQuitting) {
+            mainWindow.hide();
+          }
+        });
+        mainWindow.setFullScreen(false);
+        return false;
+      }
       mainWindow.hide();
       return false;
     }
@@ -172,18 +203,22 @@ export function createWindow({ onFirstShow } = {}) {
   });
 
   mainWindow.on('show', () => {
-    mainWindow.webContents.send('window-visibility-changed', true);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window-visibility-changed', true);
+    }
   });
   mainWindow.on('hide', () => {
-    mainWindow.webContents.send('window-visibility-changed', false);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window-visibility-changed', false);
+    }
   });
   mainWindow.on('enter-full-screen', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('window-fullscreen-changed', true);
     }
   });
   mainWindow.on('leave-full-screen', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('window-fullscreen-changed', false);
     }
   });
@@ -194,6 +229,8 @@ export function createWindow({ onFirstShow } = {}) {
     boundsSaveTimer = null;
     mainWindow = null;
   });
+
+  return mainWindow;
 }
 
 // 小窗模式切换：置顶 + 固定尺寸 + 通知前端（全屏态下先退出全屏再进入小窗）
@@ -233,14 +270,16 @@ export function toggleMiniMode() {
     mainWindow.setResizable(false);
 
     // 通知前端进入小窗模式
-    mainWindow.webContents.send('window-mode-changed', 'mini');
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window-mode-changed', 'mini');
+    }
   } else {
     // 退出小窗置顶
     mainWindow.setAlwaysOnTop(false);
     mainWindow.setResizable(true);
 
     // 重新设回原有的普通模式尺寸限制
-    mainWindow.setMinimumSize(800, 600);
+    mainWindow.setMinimumSize(MIN_WIDTH, MIN_HEIGHT);
     mainWindow.setMaximumSize(9999, 9999);
 
     // 还原普通模式大小及位置
@@ -249,15 +288,19 @@ export function toggleMiniMode() {
     } else if (normalBounds) {
       mainWindow.setBounds(normalBounds);
     } else {
-      mainWindow.setSize(1200, 700);
+      mainWindow.setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT);
     }
     // 刚调用 maximize/setBounds 时部分平台的状态还没同步，按进入小窗前
     // 记下的普通尺寸直接落盘，避免把 maximized 记错。
+    clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = null;
     if (normalBounds) persistBounds(normalBounds, wasMaximized);
     else saveBoundsNow();
 
     // 通知前端返回普通模式
-    mainWindow.webContents.send('window-mode-changed', 'normal');
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window-mode-changed', 'normal');
+    }
   }
 
   // macOS 小窗没有自绘标题栏，隐藏红黄绿按钮，避免压在封面上；退出小窗再显示。
@@ -293,9 +336,13 @@ export function setFullscreen(enabled) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   const next = Boolean(enabled);
   if (next) {
-    // 小窗模式下开启全屏：先退出小窗恢复普通尺寸与可调整属性，避免全屏窗口被锁定在 300×340
-    if (isMiniMode) toggleMiniMode();
-    flushWindowBounds();
+    // 小窗模式下开启全屏：先退出小窗恢复普通尺寸与可调整属性，避免全屏窗口被锁定在 300×340；
+    // 退出小窗已持久化原始 normalBounds/wasMaximized，不再立即调用 flushWindowBounds 覆盖。
+    if (isMiniMode) {
+      toggleMiniMode();
+    } else {
+      flushWindowBounds();
+    }
   }
   if (mainWindow.isFullScreen() !== next) {
     mainWindow.setFullScreen(next);

@@ -3,7 +3,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { t } from '../shared/i18n.js';
 import { getMainWindow } from './window.js';
-import { isTaskbarLyricsEnabled, setTaskbarLyricsEnabled } from '../taskbar/taskbar-lyrics.js';
 import {
   disposeWindowsTrayMenu,
   hideWindowsTrayMenu,
@@ -22,18 +21,29 @@ let trayDisplayTopologyHandler = null;
 // 不反向 import 该模块，避免 menubar → tray 的循环依赖。
 let menubarLyricsControls = null;
 
+function isTrayAlive() {
+  return Boolean(tray && !tray.isDestroyed());
+}
+
+function sendToMainWindow(channel, ...args) {
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, ...args);
+  }
+}
+
 export function registerMenubarLyricsControls(controls) {
   menubarLyricsControls = controls;
 }
 
 // 菜单栏歌词文字：Tray.setTitle 仅 macOS 支持；调用时机可能早于托盘创建，需要容错。
 export function setTrayTitle(title) {
-  if (process.platform !== 'darwin' || !tray) return;
+  if (process.platform !== 'darwin' || !isTrayAlive()) return;
   tray.setTitle(typeof title === 'string' ? title : '');
 }
 
 export function getTrayTitle() {
-  if (process.platform !== 'darwin' || !tray) return '';
+  if (process.platform !== 'darwin' || !isTrayAlive()) return '';
   return tray.getTitle();
 }
 
@@ -42,42 +52,23 @@ function buildTrayMenuTemplate() {
     {
       label: t('tray.playPause'),
       click: () => {
-        if (getMainWindow()) getMainWindow().webContents.send('tray-play-pause');
+        sendToMainWindow('tray-play-pause');
       },
     },
     {
       label: t('tray.next'),
       click: () => {
-        if (getMainWindow()) getMainWindow().webContents.send('tray-next');
+        sendToMainWindow('tray-next');
       },
     },
     {
       label: t('tray.prev'),
       click: () => {
-        if (getMainWindow()) getMainWindow().webContents.send('tray-prev');
+        sendToMainWindow('tray-prev');
       },
     },
     { type: 'separator' },
   ];
-
-  // 任务栏歌词是 Windows 专属功能；macOS/Linux 不显示这个入口。
-  if (process.platform === 'win32') {
-    template.push(
-      {
-        type: 'checkbox',
-        label: t('tray.taskbarLyrics'),
-        checked: isTaskbarLyricsEnabled(),
-        click: (item) => {
-          setTaskbarLyricsEnabled(item.checked);
-          rebuildTrayMenu();
-        },
-      },
-      {
-        label: t('tray.taskbarLyricsHotkey'),
-        enabled: false,
-      }
-    );
-  }
 
   // macOS 菜单栏歌词：文字显示在托盘图标旁，菜单里放开关和快捷键提示。
   if (process.platform === 'darwin' && menubarLyricsControls) {
@@ -87,7 +78,8 @@ function buildTrayMenuTemplate() {
         label: t('tray.menubarLyrics'),
         checked: menubarLyricsControls.isEnabled(),
         click: (item) => {
-          menubarLyricsControls.setEnabled(item.checked);
+          const next = menubarLyricsControls.setEnabled(item.checked);
+          sendToMainWindow('menubar-lyrics:changed', Boolean(next));
           rebuildTrayMenu();
         },
       },
@@ -102,9 +94,12 @@ function buildTrayMenuTemplate() {
     {
       label: t('tray.showWindow'),
       click: () => {
-        if (getMainWindow()) {
-          getMainWindow().show();
-          getMainWindow().focus();
+        const win = getMainWindow();
+        if (win && !win.isDestroyed()) {
+          if (process.platform === 'darwin') app.show();
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
         }
       },
     },
@@ -122,7 +117,7 @@ function buildTrayMenuTemplate() {
 }
 
 export function rebuildTrayMenu() {
-  if (!tray) return;
+  if (!isTrayAlive()) return;
   tray.setToolTip(t('tray.tooltip'));
   if (process.platform === 'win32') {
     refreshWindowsTrayMenu();
@@ -192,7 +187,7 @@ function buildWindowsTrayIcon(targetPx = getWindowsTrayIconPixelSize()) {
 }
 
 function refreshWindowsTrayIconIfNeeded() {
-  if (process.platform !== 'win32' || !tray) return;
+  if (process.platform !== 'win32' || !isTrayAlive()) return;
   const targetPx = getWindowsTrayIconPixelSize();
   if (targetPx === lastWindowsTrayPx) return;
   lastWindowsTrayPx = targetPx;
@@ -259,6 +254,7 @@ export function createTray() {
     if (win && !win.isDestroyed()) {
       if (win.isVisible() && !win.isMinimized()) win.hide();
       else {
+        if (process.platform === 'darwin') app.show();
         if (win.isMinimized()) win.restore();
         win.show();
         win.focus();
@@ -271,10 +267,10 @@ export function disposeTray() {
   unbindTrayDisplayListeners();
   lastWindowsTrayPx = 0;
   disposeWindowsTrayMenu();
-  if (tray) {
+  if (isTrayAlive()) {
     try {
       tray.destroy();
     } catch {}
-    tray = null;
   }
+  tray = null;
 }

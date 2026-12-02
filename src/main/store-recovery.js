@@ -8,6 +8,9 @@
 // 读取时返回空对象，磁盘上的坏内容会一直保留到第一次写入才被覆盖 —— 不备份就等于把
 // 用户数据丢掉。
 import fs from 'fs';
+import crypto from 'node:crypto';
+
+let backupCounter = 0;
 
 // 判断异常是否真的是「配置文件坏了」。JSON.parse 失败只会是 SyntaxError；
 // 权限、目录不可写之类的错误跟文件内容无关，那种情况下把用户的有效配置改名备份
@@ -16,10 +19,11 @@ function isCorruptConfigError(error) {
   return error?.name === 'SyntaxError';
 }
 
-// 把坏文件改名成 config.json.corrupt-<时间戳>。备份失败（文件被占用、权限不足）
+// 把坏文件改名成 config.json.corrupt-<时间戳>-<序号>-<随机后缀>。备份失败（文件被占用、权限不足）
 // 不能挡启动，此时返回 null —— 后续靠 clearInvalidConfig 兜住。
 export function backupCorruptConfig(configPath, { rename = fs.renameSync, now = Date.now } = {}) {
-  const backupPath = `${configPath}.corrupt-${now()}`;
+  const suffix = `${++backupCounter}-${crypto.randomBytes(3).toString('hex')}`;
+  const backupPath = `${configPath}.corrupt-${now()}-${suffix}`;
   try {
     rename(configPath, backupPath);
     return backupPath;

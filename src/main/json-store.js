@@ -97,9 +97,15 @@ export class JsonStore {
       throw error;
     }
 
+    if (raw.charCodeAt(0) === 0xfeff) {
+      raw = raw.slice(1);
+    }
+
     if (raw.trim() === '') {
       if (clearInvalidConfig) {
         this._data = {};
+        this._dirty = true;
+        this._persisted = false;
         return;
       }
       throw new SyntaxError('Unexpected end of JSON input');
@@ -114,6 +120,8 @@ export class JsonStore {
     } catch (error) {
       if (clearInvalidConfig && error?.name === 'SyntaxError') {
         this._data = {};
+        this._dirty = true;
+        this._persisted = false;
         return;
       }
       throw error;
@@ -188,9 +196,10 @@ export class JsonStore {
       while (this._dirty) {
         const gen = this._writeGen;
         this._dirty = false;
-        const payload = this._serialize();
         const tmpPath = `${this.path}.tmp-${process.pid}-${++this._seq}`;
+        let payload = null;
         try {
+          payload = this._serialize();
           await fsp.mkdir(this._dir, { recursive: true });
           await fsp.writeFile(tmpPath, payload, 'utf8');
           // 写盘期间若有更新的同步/异步改动，放弃过期临时文件避免旧数据覆盖新数据
@@ -198,30 +207,35 @@ export class JsonStore {
             await fsp.unlink(tmpPath).catch(() => {});
             continue;
           }
-          let renamed = false;
+          let stale = false;
           for (let attempt = 0; attempt < 3; attempt++) {
             try {
               await fsp.rename(tmpPath, this.path);
-              renamed = true;
               break;
             } catch (err) {
               if (attempt < 2 && err && RENAME_RETRY_CODES.has(err.code)) {
                 await sleepMs(20 * (attempt + 1));
+                if (gen !== this._writeGen) {
+                  stale = true;
+                  await fsp.unlink(tmpPath).catch(() => {});
+                  break;
+                }
                 continue;
               }
               throw err;
             }
           }
-          if (!renamed && gen === this._writeGen) {
-            await fsp.writeFile(this.path, payload, 'utf8');
-            await fsp.unlink(tmpPath).catch(() => {});
-          }
+          if (stale) continue;
           if (gen === this._writeGen && !this._dirty) {
             this._persisted = true;
           }
         } catch (error) {
           await fsp.unlink(tmpPath).catch(() => {});
           if (gen !== this._writeGen) continue;
+          if (typeof payload !== 'string') {
+            console.warn('[Dreamisle] failed to serialize config.json', error);
+            continue;
+          }
           // Windows 杀软短锁导致 rename 失败时退回直接写盘，避免丢配置
           try {
             await fsp.writeFile(this.path, payload, 'utf8');
@@ -233,12 +247,14 @@ export class JsonStore {
           }
         }
       }
-    })().finally(() => {
-      this._writing = null;
-      if (this._dirty && !this._flushTimer) {
-        this._scheduleFlush();
-      }
-    });
+    })()
+      .catch(() => {})
+      .finally(() => {
+        this._writing = null;
+        if (this._dirty && !this._flushTimer) {
+          this._scheduleFlush();
+        }
+      });
   }
 
   flushSync() {
@@ -249,9 +265,9 @@ export class JsonStore {
     if (!this._dirty && this._persisted) return;
     this._dirty = false;
     this._writeGen++;
-    const payload = this._serialize();
     const tmpPath = `${this.path}.tmp-${process.pid}-${++this._seq}`;
     try {
+      const payload = this._serialize();
       fs.mkdirSync(this._dir, { recursive: true });
       fs.writeFileSync(tmpPath, payload, 'utf8');
       try {

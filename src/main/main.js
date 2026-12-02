@@ -52,6 +52,13 @@ function logStartupPhase(label) {
 // 注册失败（被其他程序占用）只能记日志，设置页开关和托盘菜单仍然可用。
 const TASKBAR_LYRICS_HOTKEY = 'Control+Alt+T';
 
+function notifyMainWindow(channel, ...args) {
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, ...args);
+  }
+}
+
 function registerTaskbarLyricsHotkey() {
   const ok = globalShortcut.register(TASKBAR_LYRICS_HOTKEY, () => {
     // AltGr 在多数布局上等价于右侧 Ctrl+Alt；右侧修饰键按下时不响应，
@@ -62,6 +69,7 @@ function registerTaskbarLyricsHotkey() {
     setTaskbarLyricsEnabled(next);
     // 设置页开关由主进程的 taskbar-lyrics:changed 事件同步；
     // 托盘勾选状态在菜单构建时读取，必须重建一次。
+    notifyMainWindow('taskbar-lyrics:changed', next);
     rebuildTrayMenu();
   });
   if (!ok) {
@@ -111,21 +119,7 @@ protocol.registerSchemesAsPrivileged([
 // 两个实例同时运行会互相覆盖。第二个实例只负责把已有实例唤到前台，然后退出。
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-if (gotSingleInstanceLock) {
-  app.on('second-instance', () => {
-    const mainWindow = getMainWindow();
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      // 主窗口还没建：应用已 ready 时补建；未 ready 时由 whenReady 创建。
-      if (app.isReady()) createWindow();
-      return;
-    }
-    // macOS 下窗口可能还处在 Cmd+H 隐藏状态，先让应用本身回到前台。
-    if (process.platform === 'darwin') app.show();
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
-  });
-} else {
+if (!gotSingleInstanceLock) {
   app.quit();
 }
 
@@ -145,14 +139,20 @@ if (safeMode) {
 // 强制 GPU 光栅化还会抬高 GPU 占用，并可能在部分驱动上引入兼容问题。
 
 // 设置页"自定义字体"下拉需要读取系统字体列表（Local Font Access API）；
-// 只放行 local-fonts 权限，其余权限维持 Electron 默认拒绝
+// 仅对主窗口放行 local-fonts 权限，其余窗口与权限维持 Electron 默认拒绝
 function setupPermissions() {
-  const isLocalFonts = (permission) => permission === 'local-fonts';
+  const isAllowedLocalFonts = (webContents, permission) => {
+    if (permission !== 'local-fonts') return false;
+    const mainWindow = getMainWindow();
+    return Boolean(
+      mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents
+    );
+  };
   session.defaultSession.setPermissionCheckHandler((webContents, permission) =>
-    isLocalFonts(permission)
+    isAllowedLocalFonts(webContents, permission)
   );
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) =>
-    callback(isLocalFonts(permission))
+    callback(isAllowedLocalFonts(webContents, permission))
   );
 }
 
@@ -207,51 +207,101 @@ if (gotSingleInstanceLock) {
     }
   }
 
-  app.whenReady().then(() => {
-    logStartupPhase('app-whenReady');
-    migrateLegacyMusicFolder();
-    getLanguage(); // 初始化语言（createTray 依赖 t()）
-    // 建窗口前先定下主题来源，否则会先以系统色绘制一帧再翻转
-    nativeTheme.themeSource = getThemeMode();
-    setupPermissions();
-    setupApplicationMenu();
-    // 开发时 dock 显示 Electron 默认图标；打包后使用 bundle 的 icns，不再覆盖。
-    if (process.platform === 'darwin' && app.dock && !app.isPackaged) {
-      app.dock.setIcon(path.join(__dirname, '../assets/icon_512x512.png'));
+  app.on('second-instance', () => {
+    const mainWindow = getMainWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      // 主窗口还没建：应用已 ready 时补建；未 ready 时由 whenReady 创建。
+      if (app.isReady()) createWindow({ onFirstShow: runPostShowInit });
+      return;
     }
-    registerCoverThumbProtocol();
-    registerPluginMediaProtocol();
-    registerIpcHandlers();
-    registerPlaylistsIpc();
-    registerPluginIpc();
-    bindTaskbarLyricsIpc();
-    createWindow({ onFirstShow: runPostShowInit });
-    logStartupPhase('createWindow-dispatched');
-    // 渲染进程解析 HTML/CSS/ESM 的空闲间隙里，主进程提前预热上次曲目的封面缩略图与歌词
-    setImmediate(() => {
-      if (!app.isQuitting) startStartupPrefetch();
-    });
+    // macOS 下窗口可能还处在 Cmd+H 隐藏状态，先让应用本身回到前台。
+    if (process.platform === 'darwin') app.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
   });
 
+  app
+    .whenReady()
+    .then(() => {
+      logStartupPhase('app-whenReady');
+      migrateLegacyMusicFolder();
+      getLanguage(); // 初始化语言（createTray 依赖 t()）
+      // 建窗口前先定下主题来源，否则会先以系统色绘制一帧再翻转
+      nativeTheme.themeSource = getThemeMode();
+      setupPermissions();
+      setupApplicationMenu();
+      // 开发时 dock 显示 Electron 默认图标；打包后使用 bundle 的 icns，不再覆盖。
+      if (process.platform === 'darwin' && app.dock && !app.isPackaged) {
+        app.dock.setIcon(path.join(__dirname, '../assets/icon_512x512.png'));
+      }
+      registerCoverThumbProtocol();
+      registerPluginMediaProtocol();
+      registerIpcHandlers();
+      registerPlaylistsIpc();
+      registerPluginIpc();
+      bindTaskbarLyricsIpc();
+      createWindow({ onFirstShow: runPostShowInit });
+      logStartupPhase('createWindow-dispatched');
+      // 渲染进程解析 HTML/CSS/ESM 的空闲间隙里，主进程提前预热上次曲目的封面缩略图与歌词
+      setImmediate(() => {
+        if (!app.isQuitting) startStartupPrefetch();
+      });
+    })
+    .catch((err) => {
+      console.error('[Dreamisle] failed during startup:', err);
+    });
+
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (skipTray && process.platform !== 'darwin') {
+      app.quit();
     }
   });
   app.on('activate', () => {
-    if (getMainWindow() === null) createWindow();
-    else getMainWindow().show();
+    if (!app.isReady()) return;
+    const win = getMainWindow();
+    if (!win || win.isDestroyed()) {
+      createWindow({ onFirstShow: runPostShowInit });
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
   });
-  app.on('before-quit', () => {
+
+  let quitCleanupStarted = false;
+  let pluginsDisposing = false;
+  let pluginsDisposed = false;
+  app.on('before-quit', (event) => {
     app.isQuitting = true;
-    clearTimeout(deferredTaskbarTimer);
-    deferredTaskbarTimer = null;
-    flushWindowBounds();
-    globalShortcut.unregister(TASKBAR_LYRICS_HOTKEY);
-    disposeLyrics();
-    disposeTaskbarLyrics();
-    disposeMenubarLyrics();
-    disposeTray();
-    disposePlugins().catch(() => {});
-    flushStoreSync();
+    if (!quitCleanupStarted) {
+      quitCleanupStarted = true;
+      clearTimeout(deferredTaskbarTimer);
+      deferredTaskbarTimer = null;
+      flushWindowBounds();
+      globalShortcut.unregister(TASKBAR_LYRICS_HOTKEY);
+      disposeLyrics();
+      disposeTaskbarLyrics();
+      disposeMenubarLyrics();
+      disposeTray();
+      flushStoreSync();
+    }
+    if (!pluginsDisposed) {
+      event.preventDefault();
+      if (pluginsDisposing) return;
+      pluginsDisposing = true;
+      let timeoutId = null;
+      const timeout = new Promise((resolve) => {
+        timeoutId = setTimeout(resolve, 2500);
+      });
+      Promise.race([Promise.resolve().then(() => disposePlugins()), timeout])
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timeoutId);
+          pluginsDisposed = true;
+          flushStoreSync();
+          app.quit();
+        });
+    }
   });
 }

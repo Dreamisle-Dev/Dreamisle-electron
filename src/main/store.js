@@ -10,6 +10,7 @@ import {
 } from '../shared/lyrics-style.js';
 import { openStoreWithRecovery } from './store-recovery.js';
 import { JsonStore } from './json-store.js';
+import { isAllowedSongIdSync, parsePluginTrackUri, sanitizeSongUrl } from './security.js';
 
 // 配置文件默认落盘位置：userData 下的 config.json（与原 electron-store 保持一致）。
 // 惰性初始化：避免在 app.requestSingleInstanceLock() 之前就读盘，让二次唤起实例零磁盘开销退出。
@@ -74,7 +75,8 @@ export function flushStoreSync() {
 export function notifyStoreRecovery(parentWindow) {
   const recovery = ensureStoreRecovery();
   if (!recovery.recovered) return;
-  dialog.showMessageBox(parentWindow, {
+  recovery.recovered = false;
+  const options = {
     type: 'warning',
     title: t('store.corruptTitle'),
     message: t('store.corruptTitle'),
@@ -83,7 +85,12 @@ export function notifyStoreRecovery(parentWindow) {
       : t('store.corruptDetailNoBackup'),
     buttons: [t('common.close')],
     noLink: true,
-  });
+  };
+  const pending =
+    parentWindow && !parentWindow.isDestroyed()
+      ? dialog.showMessageBox(parentWindow, options)
+      : dialog.showMessageBox(options);
+  pending.catch(() => {});
 }
 
 export { DEFAULT_LYRICS_STYLE, clampPercent };
@@ -99,7 +106,12 @@ export function getMusicFolders() {
 export function getLanguage() {
   if (!currentLanguage) {
     const stored = store.get('settings.language');
-    currentLanguage = stored || (app.getLocale().startsWith('zh') ? 'zh-CN' : 'en');
+    currentLanguage =
+      stored === 'zh-CN' || stored === 'en'
+        ? stored
+        : app.getLocale().startsWith('zh')
+          ? 'zh-CN'
+          : 'en';
     i18nSetLang(currentLanguage);
   }
   return currentLanguage;
@@ -192,6 +204,12 @@ export function setTaskbarLyricsSetting(enabled) {
 // 播放队列快照：跨重启恢复当前播放队列。配置可能被手改，
 // 读取和写入都归一化，只保留可播放的字段并限制长度。
 const MAX_PLAY_QUEUE_LENGTH = 1000;
+const MAX_PLUGIN_META_BYTES = 16 * 1024;
+const MAX_PLUGIN_META_DEPTH = 6;
+const MAX_PLUGIN_META_KEYS = 64;
+const MAX_PLUGIN_META_ARRAY_LEN = 100;
+const MAX_PLUGIN_META_STRING_LEN = 2048;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_SORT_MODES = new Set([
   'title',
   'artist',
@@ -201,20 +219,73 @@ const VALID_SORT_MODES = new Set([
   'playlist-order',
 ]);
 
-function normalizeQueueEntry(song) {
+function cloneSanitizedJson(value, depth, seen) {
+  if (value === null) return null;
+  const type = typeof value;
+  if (type === 'boolean') return value;
+  if (type === 'number') return Number.isFinite(value) ? value : null;
+  if (type === 'string') return value.slice(0, MAX_PLUGIN_META_STRING_LEN);
+  if (type !== 'object') return undefined;
+  if (depth >= MAX_PLUGIN_META_DEPTH || seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const out = [];
+      const len = Math.min(value.length, MAX_PLUGIN_META_ARRAY_LEN);
+      for (let i = 0; i < len; i++) {
+        const item = cloneSanitizedJson(value[i], depth + 1, seen);
+        out.push(item === undefined ? null : item);
+      }
+      return out;
+    }
+    const out = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value)) {
+      if (count >= MAX_PLUGIN_META_KEYS) break;
+      if (!k || FORBIDDEN_KEYS.has(k)) continue;
+      const cleaned = cloneSanitizedJson(v, depth + 1, seen);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+        count++;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function sanitizePluginMeta(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cleaned = cloneSanitizedJson(raw, 0, new Set());
+  if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return null;
+  try {
+    const serialized = JSON.stringify(cleaned);
+    if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_PLUGIN_META_BYTES) {
+      return null;
+    }
+    return cleaned;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeQueueEntry(song, folders = getMusicFolders()) {
   if (!song || typeof song !== 'object' || typeof song.path !== 'string' || !song.path) return null;
+  if (!isAllowedSongIdSync(song.path, folders)) return null;
   const entry = {
     path: song.path,
-    title: typeof song.title === 'string' ? song.title : '',
-    artist: typeof song.artist === 'string' ? song.artist : '',
-    url: typeof song.url === 'string' ? song.url : '',
+    title: typeof song.title === 'string' ? song.title.slice(0, 512) : '',
+    artist: typeof song.artist === 'string' ? song.artist.slice(0, 512) : '',
+    url: sanitizeSongUrl(song.path),
   };
-  if (song.path.startsWith('dream-track://')) {
+  const parsedPlugin = parsePluginTrackUri(song.path);
+  if (parsedPlugin) {
     entry.source = 'plugin';
-    if (typeof song.pluginId === 'string') entry.pluginId = song.pluginId;
-    if (typeof song.trackId === 'string') entry.trackId = song.trackId;
-    if (typeof song.album === 'string') entry.album = song.album;
-    if (Number.isFinite(song.duration)) entry.duration = song.duration;
+    entry.pluginId = parsedPlugin.pluginId;
+    entry.trackId = parsedPlugin.trackId;
+    if (typeof song.album === 'string') entry.album = song.album.slice(0, 512);
+    if (Number.isFinite(song.duration) && song.duration >= 0) entry.duration = song.duration;
     if (Number.isInteger(song.trackNo) && song.trackNo > 0) entry.trackNo = song.trackNo;
     if (Number.isFinite(song.bitrate) && song.bitrate > 0) entry.bitrate = song.bitrate;
     if (Number.isFinite(song.sampleRate) && song.sampleRate > 0) entry.sampleRate = song.sampleRate;
@@ -222,10 +293,11 @@ function normalizeQueueEntry(song) {
       entry.bitsPerSample = song.bitsPerSample;
     }
     if (typeof song.codec === 'string' && song.codec) entry.codec = song.codec.slice(0, 64);
-    if (typeof song.artworkUrl === 'string') entry.artworkUrl = song.artworkUrl;
-    if (song.pluginMeta && typeof song.pluginMeta === 'object' && !Array.isArray(song.pluginMeta)) {
-      entry.pluginMeta = song.pluginMeta;
+    if (typeof song.artworkUrl === 'string' && /^https?:\/\//i.test(song.artworkUrl)) {
+      entry.artworkUrl = song.artworkUrl.slice(0, 2048);
     }
+    const safeMeta = sanitizePluginMeta(song.pluginMeta);
+    if (safeMeta) entry.pluginMeta = safeMeta;
   }
   return entry;
 }
@@ -289,8 +361,12 @@ function normalizeQueueMeta(raw) {
 
 export function getPlayQueue() {
   const raw = store.get('playQueue');
+  const folders = getMusicFolders();
   const songs = Array.isArray(raw)
-    ? raw.map(normalizeQueueEntry).filter(Boolean).slice(0, MAX_PLAY_QUEUE_LENGTH)
+    ? raw
+        .map((song) => normalizeQueueEntry(song, folders))
+        .filter(Boolean)
+        .slice(0, MAX_PLAY_QUEUE_LENGTH)
     : [];
   const meta = normalizeQueueMeta(store.get('playQueueMeta'));
   return { songs, activeQueue: meta.activeQueue, sortMode: meta.sortMode };
@@ -300,7 +376,11 @@ export function setPlayQueue(queue) {
   const isObj = queue && !Array.isArray(queue) && typeof queue === 'object';
   const rawList = isObj ? queue.songs : queue;
   const list = Array.isArray(rawList) ? rawList : [];
-  const entries = list.map(normalizeQueueEntry).filter(Boolean).slice(0, MAX_PLAY_QUEUE_LENGTH);
+  const folders = getMusicFolders();
+  const entries = list
+    .map((song) => normalizeQueueEntry(song, folders))
+    .filter(Boolean)
+    .slice(0, MAX_PLAY_QUEUE_LENGTH);
   store.set({
     playQueue: entries,
     playQueueMeta: isObj ? normalizeQueueMeta(queue) : undefined,
@@ -348,14 +428,19 @@ export function setEqualizer(raw) {
 
 // 旧版单文件夹配置迁移为文件夹列表
 export function migrateLegacyMusicFolder() {
+  if (!store.has('musicFolder')) return;
   const legacy = store.get('musicFolder');
-  if (legacy && !store.has('musicFolders')) {
+  if (typeof legacy === 'string' && legacy.length > 0 && !store.has('musicFolders')) {
     store.set('musicFolders', [legacy]);
-    store.delete('musicFolder');
   }
+  store.delete('musicFolder');
 }
 
 // ── 插件生态状态与配置（启停状态、各插件自身声明的非敏感配置） ──
+
+function isValidPluginIdKey(pluginId) {
+  return typeof pluginId === 'string' && pluginId.length > 0 && !FORBIDDEN_KEYS.has(pluginId);
+}
 
 export function getPluginEnabledIds() {
   const raw = store.get('plugins.enabled');
@@ -363,7 +448,7 @@ export function getPluginEnabledIds() {
 }
 
 export function setPluginEnabledId(pluginId, enabled) {
-  if (typeof pluginId !== 'string' || !pluginId) return getPluginEnabledIds();
+  if (!isValidPluginIdKey(pluginId)) return getPluginEnabledIds();
   const set = new Set(getPluginEnabledIds());
   if (enabled) set.add(pluginId);
   else set.delete(pluginId);
@@ -373,15 +458,17 @@ export function setPluginEnabledId(pluginId, enabled) {
 }
 
 export function getPluginStoredConfig(pluginId) {
-  if (typeof pluginId !== 'string' || !pluginId) return {};
+  if (!isValidPluginIdKey(pluginId)) return {};
   const all = store.get('plugins.configs');
-  if (!all || typeof all !== 'object' || Array.isArray(all)) return {};
+  if (!all || typeof all !== 'object' || Array.isArray(all) || !Object.hasOwn(all, pluginId)) {
+    return {};
+  }
   const cfg = all[pluginId];
   return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? { ...cfg } : {};
 }
 
 export function setPluginStoredConfig(pluginId, configObj) {
-  if (typeof pluginId !== 'string' || !pluginId) return {};
+  if (!isValidPluginIdKey(pluginId)) return {};
   const rawAll = store.get('plugins.configs');
   const all = rawAll && typeof rawAll === 'object' && !Array.isArray(rawAll) ? { ...rawAll } : {};
   all[pluginId] =
@@ -391,7 +478,7 @@ export function setPluginStoredConfig(pluginId, configObj) {
 }
 
 export function clearPluginStoredState(pluginId) {
-  if (typeof pluginId !== 'string' || !pluginId) return;
+  if (!isValidPluginIdKey(pluginId)) return;
   setPluginEnabledId(pluginId, false);
   const rawAll = store.get('plugins.configs');
   if (

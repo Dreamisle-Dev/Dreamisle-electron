@@ -19,7 +19,12 @@ import {
 let parseFilePromise = null;
 function getParseFile() {
   if (!parseFilePromise) {
-    parseFilePromise = import('music-metadata').then((mod) => mod.parseFile);
+    parseFilePromise = import('music-metadata')
+      .then((mod) => mod.parseFile)
+      .catch((err) => {
+        parseFilePromise = null;
+        throw err;
+      });
   }
   return parseFilePromise;
 }
@@ -83,11 +88,24 @@ function encodeThumbBuffer(rawBuf, targetSize, jpegQuality) {
   return null;
 }
 
+let atomicWriteSeq = 0;
+async function writeFileAtomic(destPath, data) {
+  const tmpPath = `${destPath}.tmp-${process.pid}-${++atomicWriteSeq}`;
+  try {
+    await fs.writeFile(tmpPath, data);
+    await fs.rename(tmpPath, destPath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 async function findExistingDiskThumb(thumbDir, hash) {
   for (const ext of ['jpg', 'webp', 'png']) {
     const full = path.join(thumbDir, `${hash}.${ext}`);
     try {
-      await fs.access(full);
+      const st = await fs.stat(full);
+      if (!st.isFile() || st.size <= 0) continue;
       touchDiskThumbIfOld(full);
       return `dream-thumb://cover/${hash}.${ext}`;
     } catch {}
@@ -108,7 +126,10 @@ function getThumbDir() {
     thumbDirPromise = fs
       .mkdir(dir, { recursive: true })
       .then(() => dir)
-      .catch(() => null);
+      .catch(() => {
+        thumbDirPromise = null;
+        return null;
+      });
   }
   return thumbDirPromise;
 }
@@ -167,6 +188,9 @@ export function registerCoverThumbProtocol() {
 
   protocol.handle('dream-thumb', async (request) => {
     try {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405 });
+      }
       const parsed = new URL(request.url);
       if (parsed.hostname !== 'cover') return new Response(null, { status: 400 });
       const fileName = parsed.pathname.replace(/^\/+/, '');
@@ -179,10 +203,11 @@ export function registerCoverThumbProtocol() {
         : fileName.endsWith('.png')
           ? 'image/png'
           : 'image/jpeg';
-      return new Response(data, {
+      return new Response(request.method === 'HEAD' ? null : data, {
         status: 200,
         headers: {
           'Content-Type': contentType,
+          'Content-Length': String(data.length),
           'Cache-Control': 'public, max-age=31536000, immutable',
           'Access-Control-Allow-Origin': '*',
           'Cross-Origin-Resource-Policy': 'cross-origin',
@@ -199,23 +224,26 @@ export function hasLegacyMetadata(playlist) {
   return playlist.length > 0 && playlist.some((s) => s.album === undefined);
 }
 
-async function scanDirectory(dirPath) {
-  let results = [];
+function normalizeScanPathKey(filePath) {
+  return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+async function scanDirectory(dirPath, out = []) {
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        results = results.concat(await scanDirectory(fullPath));
+        await scanDirectory(fullPath, out);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
-        if (AUDIO_EXTENSIONS.includes(ext)) results.push(fullPath);
+        if (AUDIO_EXTENSIONS.includes(ext)) out.push(fullPath);
       }
     }
   } catch (err) {
     console.error('Scan Error:', err);
   }
-  return results;
+  return out;
 }
 
 export async function parseAudioFile(filePath) {
@@ -265,8 +293,9 @@ export async function scanAllFolders(folderPaths) {
   for (const folderPath of folderPaths) {
     const files = await scanDirectory(folderPath); // 文件夹不存在时返回 []
     for (const filePath of files) {
-      if (seen.has(filePath)) continue;
-      seen.add(filePath);
+      const key = normalizeScanPathKey(filePath);
+      if (seen.has(key)) continue;
+      seen.add(key);
       playlist.push(await parseAudioFile(filePath));
     }
   }
@@ -275,6 +304,7 @@ export async function scanAllFolders(folderPaths) {
 
 // 收集所有文件夹下的磁盘文件路径：已删除的文件夹跳过
 export async function collectDiskPaths(folderPaths) {
+  const seen = new Set();
   const diskPaths = [];
   for (const folderPath of folderPaths) {
     try {
@@ -282,9 +312,15 @@ export async function collectDiskPaths(folderPaths) {
     } catch (e) {
       continue;
     } // 已删除的文件夹跳过
-    diskPaths.push(...(await scanDirectory(folderPath)));
+    const files = await scanDirectory(folderPath);
+    for (const filePath of files) {
+      const key = normalizeScanPathKey(filePath);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      diskPaths.push(filePath);
+    }
   }
-  return [...new Set(diskPaths)];
+  return diskPaths;
 }
 
 // 主播放界面封面读取：复用磁盘 + 内存缓存与 dream-thumb:// 稳定协议 URL（768px 高清 JPEG），
@@ -336,7 +372,7 @@ async function resolveLocalOnlineFallbackCover(songMeta, targetSize, jpegQuality
       if (thumbDir) {
         const diskPath = path.join(thumbDir, `${hash}.${encoded.ext}`);
         const thumbUrl = `dream-thumb://cover/${hash}.${encoded.ext}`;
-        await fs.writeFile(diskPath, encoded.buffer);
+        await writeFileAtomic(diskPath, encoded.buffer);
         scheduleDiskThumbPrune();
         setCoverThumbCache(fallbackKey, thumbUrl);
         return thumbUrl;
@@ -396,7 +432,7 @@ export async function readCoverThumbnail(filePath, allowedFolders, maxSize = 320
         if (thumbDir) {
           const diskPath = path.join(thumbDir, `${hash}.${encoded.ext}`);
           const thumbUrl = `dream-thumb://cover/${hash}.${encoded.ext}`;
-          await fs.writeFile(diskPath, encoded.buffer);
+          await writeFileAtomic(diskPath, encoded.buffer);
           scheduleDiskThumbPrune();
           setCoverThumbCache(cacheKey, thumbUrl);
           return thumbUrl;
@@ -431,41 +467,43 @@ export async function readCoverThumbnail(filePath, allowedFolders, maxSize = 320
     return null;
   }
 
+  const withOnlineFallback = async (localPromise) => {
+    const localResult = await localPromise;
+    if (localResult) return localResult;
+    if (songMeta?.title && hasEnabledMusicSourcePlugin()) {
+      return resolveLocalOnlineFallbackCover(songMeta, targetSize, jpegQuality);
+    }
+    return null;
+  };
+
   if (coverThumbInflight.has(cacheKey)) {
-    return coverThumbInflight.get(cacheKey);
+    return withOnlineFallback(coverThumbInflight.get(cacheKey));
   }
 
   const job = (async () => {
     try {
-      let diskJpgPath = null;
+      let thumbHash = null;
       let diskNonePath = null;
-      let thumbUrl = null;
       const thumbDir = await getThumbDir();
       if (thumbDir) {
         try {
           const st = await fs.stat(safePath);
-          const hash = crypto
+          thumbHash = crypto
             .createHash('sha1')
             .update(`${safePath}|${st.mtimeMs}|${st.size}|${targetSize}`)
             .digest('hex');
-          diskJpgPath = path.join(thumbDir, `${hash}.jpg`);
-          diskNonePath = path.join(thumbDir, `${hash}.none`);
-          thumbUrl = `dream-thumb://cover/${hash}.jpg`;
+          diskNonePath = path.join(thumbDir, `${thumbHash}.none`);
 
-          try {
-            await fs.access(diskJpgPath);
-            touchDiskThumbIfOld(diskJpgPath);
-            setCoverThumbCache(cacheKey, thumbUrl);
-            return thumbUrl;
-          } catch (e) {}
+          const existing = await findExistingDiskThumb(thumbDir, thumbHash);
+          if (existing) {
+            setCoverThumbCache(cacheKey, existing);
+            return existing;
+          }
 
           try {
             await fs.access(diskNonePath);
             touchDiskThumbIfOld(diskNonePath);
             setCoverThumbCache(cacheKey, null);
-            if (songMeta?.title && hasEnabledMusicSourcePlugin()) {
-              return resolveLocalOnlineFallbackCover(songMeta, targetSize, jpegQuality);
-            }
             return null;
           } catch (e) {}
         } catch (e) {}
@@ -477,40 +515,27 @@ export async function readCoverThumbnail(filePath, allowedFolders, maxSize = 320
       if (!pic || !pic.data) {
         setCoverThumbCache(cacheKey, null);
         if (diskNonePath) {
-          fs.writeFile(diskNonePath, '')
+          writeFileAtomic(diskNonePath, '')
             .then(() => scheduleDiskThumbPrune())
             .catch(() => {});
-        }
-        if (songMeta?.title && hasEnabledMusicSourcePlugin()) {
-          return resolveLocalOnlineFallbackCover(songMeta, targetSize, jpegQuality);
         }
         return null;
       }
 
       const rawBuf = Buffer.isBuffer(pic.data) ? pic.data : Buffer.from(pic.data);
-      const img = nativeImage.createFromBuffer(rawBuf);
-      if (img.isEmpty()) return null;
+      const encoded = encodeThumbBuffer(rawBuf, targetSize, jpegQuality);
+      if (!encoded) return null;
 
-      const { width, height } = img.getSize();
-      let resized = img;
-      if (width > targetSize || height > targetSize) {
-        resized =
-          width >= height
-            ? img.resize({ width: targetSize, quality: 'good' })
-            : img.resize({ height: targetSize, quality: 'good' });
-      }
-
-      const jpegBuf = resized.toJPEG(jpegQuality);
-      if (!jpegBuf || jpegBuf.length === 0) return null;
-
-      if (diskJpgPath && thumbUrl) {
-        await fs.writeFile(diskJpgPath, jpegBuf);
+      if (thumbDir && thumbHash) {
+        const diskPath = path.join(thumbDir, `${thumbHash}.${encoded.ext}`);
+        const thumbUrl = `dream-thumb://cover/${thumbHash}.${encoded.ext}`;
+        await writeFileAtomic(diskPath, encoded.buffer);
         scheduleDiskThumbPrune();
         setCoverThumbCache(cacheKey, thumbUrl);
         return thumbUrl;
       }
 
-      return { buffer: jpegBuf, format: 'image/jpeg' };
+      return { buffer: encoded.buffer, format: encoded.mime };
     } catch (e) {
       return null;
     } finally {
@@ -519,12 +544,12 @@ export async function readCoverThumbnail(filePath, allowedFolders, maxSize = 320
   })();
 
   coverThumbInflight.set(cacheKey, job);
-  return job;
+  return withOnlineFallback(job);
 }
 
 export async function readPluginArtworkThumbnail(pluginId, artworkUrl, maxSize = 320) {
   if (typeof pluginId !== 'string' || typeof artworkUrl !== 'string' || !artworkUrl) return null;
-  const targetSize = Math.min(1024, Math.max(64, Number(maxSize) || 320));
+  const targetSize = Math.min(1024, Math.max(64, Math.round(Number(maxSize) || 320)));
   const jpegQuality = targetSize >= 480 ? 88 : 82;
   const cacheKey = `art:${pluginId}:${artworkUrl}@${targetSize}`;
 
@@ -563,7 +588,7 @@ export async function readPluginArtworkThumbnail(pluginId, artworkUrl, maxSize =
       if (thumbDir) {
         const diskPath = path.join(thumbDir, `${hash}.${encoded.ext}`);
         const thumbUrl = `dream-thumb://cover/${hash}.${encoded.ext}`;
-        await fs.writeFile(diskPath, encoded.buffer);
+        await writeFileAtomic(diskPath, encoded.buffer);
         scheduleDiskThumbPrune();
         setCoverThumbCache(cacheKey, thumbUrl);
         return thumbUrl;
@@ -608,7 +633,7 @@ function normalizeEmbeddedLyrics(raw) {
 // 插件曲目（dream-track://）路由到对应插件获取；本地无歌词时可选回退至已启用的在线歌词插件并缓存。
 export async function readLyrics(audioPath, allowedFolders, songMeta = null) {
   const finalize = (raw) =>
-    raw ? transformLyricsWithPlugins(raw, { uri: audioPath, ...(songMeta || {}) }) : null;
+    raw ? transformLyricsWithPlugins(raw, { ...(songMeta || {}), uri: audioPath }) : null;
 
   if (isPluginTrackUri(audioPath)) {
     return finalize(await fetchPluginLyrics(audioPath));

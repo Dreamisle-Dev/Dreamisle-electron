@@ -1,5 +1,22 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, callback, mapArg) {
+  if (typeof callback !== 'function') return () => {};
+  const listener = (event, ...args) => {
+    if (mapArg === null) {
+      callback();
+    } else if (typeof mapArg === 'function') {
+      callback(mapArg(event, ...args));
+    } else {
+      callback(args[0]);
+    }
+  };
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
 function resolveCoverResponse(res) {
   if (typeof res === 'string') return res;
   if (res && res.buffer) {
@@ -65,21 +82,25 @@ contextBridge.exposeInMainWorld('dreamApi', {
   addFolder: () => ipcRenderer.invoke('folders:add'),
   removeFolder: (folderPath) => ipcRenderer.invoke('folders:remove', folderPath),
 
-  onWindowVisibilityChanged: (callback) =>
-    ipcRenderer.on('window-visibility-changed', (event, isVisible) => callback(isVisible)),
-  onTrayPlayPause: (callback) => ipcRenderer.on('tray-play-pause', () => callback()),
-  onTrayNext: (callback) => ipcRenderer.on('tray-next', () => callback()),
-  onTrayPrev: (callback) => ipcRenderer.on('tray-prev', () => callback()),
+  onWindowVisibilityChanged: (callback) => subscribe('window-visibility-changed', callback),
+  onTrayPlayPause: (callback) => subscribe('tray-play-pause', callback, null),
+  onTrayNext: (callback) => subscribe('tray-next', callback, null),
+  onTrayPrev: (callback) => subscribe('tray-prev', callback, null),
+  onTaskbarLyricsChanged: (callback) =>
+    subscribe('taskbar-lyrics:changed', callback, (_e, enabled) => Boolean(enabled)),
+  onDesktopLyricsChanged: (callback) =>
+    subscribe('desktop-lyrics:changed', callback, (_e, enabled) => Boolean(enabled)),
+  onMenubarLyricsChanged: (callback) =>
+    subscribe('menubar-lyrics:changed', callback, (_e, enabled) => Boolean(enabled)),
 
   toggleMiniMode: () => ipcRenderer.invoke('app:toggleMiniMode'),
-  onWindowModeChanged: (callback) =>
-    ipcRenderer.on('window-mode-changed', (event, mode) => callback(mode)),
+  onWindowModeChanged: (callback) => subscribe('window-mode-changed', callback),
 
   toggleFullscreen: () => ipcRenderer.invoke('window:toggleFullscreen'),
   setFullscreen: (enabled) => ipcRenderer.invoke('window:setFullscreen', !!enabled),
   isFullscreen: () => ipcRenderer.invoke('window:isFullscreen'),
   onFullscreenChanged: (callback) =>
-    ipcRenderer.on('window-fullscreen-changed', (_event, isFs) => callback(Boolean(isFs))),
+    subscribe('window-fullscreen-changed', callback, (_event, isFs) => Boolean(isFs)),
 
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
@@ -93,7 +114,7 @@ contextBridge.exposeInMainWorld('dreamApi', {
     removeSong: (id, path) => ipcRenderer.invoke('playlists:removeSong', id, path),
     reorder: (id, from, to) => ipcRenderer.invoke('playlists:reorder', id, from, to),
     prune: (validPaths) => ipcRenderer.invoke('playlists:prune', validPaths),
-    onChanged: (callback) => ipcRenderer.on('playlists:changed', (_event, list) => callback(list)),
+    onChanged: (callback) => subscribe('playlists:changed', callback),
   },
   getPlatform: () => process.platform,
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
@@ -147,19 +168,13 @@ contextBridge.exposeInMainWorld('dreamApi', {
       ipcRenderer.invoke('plugins:uiCommand', pluginId, commandId),
     invokeDetailAction: (pluginId, actionId, payload) =>
       ipcRenderer.invoke('plugins:uiDetailAction', pluginId, actionId, payload),
-    onHostExec: (callback) =>
-      ipcRenderer.on('plugins:host-exec', (_event, payload) => callback(payload)),
+    onHostExec: (callback) => subscribe('plugins:host-exec', callback),
     replyHostExec: (payload) => ipcRenderer.send('plugins:host-exec-res', payload),
-    onContributionsChanged: (callback) =>
-      ipcRenderer.on('plugins:contributions-changed', (_event, data) => callback(data)),
-    onUiToast: (callback) =>
-      ipcRenderer.on('plugins:ui-toast', (_event, payload) => callback(payload)),
-    onUiDetail: (callback) =>
-      ipcRenderer.on('plugins:ui-detail', (_event, payload) => callback(payload)),
-    onChanged: (callback) => ipcRenderer.on('plugins:changed', (_event, list) => callback(list)),
-    onStreamError: (callback) =>
-      ipcRenderer.on('plugins:stream-error', (_event, payload) => callback(payload)),
-    onStreamMeta: (callback) =>
-      ipcRenderer.on('plugins:stream-meta', (_event, payload) => callback(payload)),
+    onContributionsChanged: (callback) => subscribe('plugins:contributions-changed', callback),
+    onUiToast: (callback) => subscribe('plugins:ui-toast', callback),
+    onUiDetail: (callback) => subscribe('plugins:ui-detail', callback),
+    onChanged: (callback) => subscribe('plugins:changed', callback),
+    onStreamError: (callback) => subscribe('plugins:stream-error', callback),
+    onStreamMeta: (callback) => subscribe('plugins:stream-meta', callback),
   },
 });

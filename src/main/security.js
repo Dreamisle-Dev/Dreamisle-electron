@@ -57,12 +57,17 @@ export function hardenWebContents(webContents, allowedHtmlPath) {
 
   webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  webContents.on('will-navigate', (event, navigationUrl) => {
-    const targetPath = normalizeFileUrlToPath(navigationUrl);
+  const guardNavigation = (event, navigationUrl) => {
+    const rawUrl = typeof event?.url === 'string' ? event.url : navigationUrl;
+    const targetPath = normalizeFileUrlToPath(rawUrl);
     if (targetPath !== expectedPath) {
       event.preventDefault();
     }
-  });
+  };
+
+  webContents.on('will-navigate', guardNavigation);
+  webContents.on('will-frame-navigate', guardNavigation);
+  webContents.on('will-redirect', guardNavigation);
 
   webContents.on('will-attach-webview', (event) => {
     event.preventDefault();
@@ -80,12 +85,9 @@ export function isMainRendererSender(event) {
   }
   const expectedPath = normalizePathForCompare(MAIN_HTML_PATH);
   const frame = event.senderFrame;
-  if (frame) {
-    if (frame !== main.webContents.mainFrame) return false;
-    if (normalizeFileUrlToPath(frame.url) !== expectedPath) return false;
-  } else if (normalizeFileUrlToPath(main.webContents.getURL()) !== expectedPath) {
-    return false;
-  }
+  if (!frame) return false;
+  if (frame !== main.webContents.mainFrame) return false;
+  if (normalizeFileUrlToPath(frame.url) !== expectedPath) return false;
   return true;
 }
 
@@ -117,12 +119,12 @@ export function isSafeLocalPath(targetPath) {
     return false;
   }
   if (targetPath.includes('\0')) return false;
-  // Reject UNC / network shares (\\server\share, //server/share, \\?\UNC\...)
-  if (
-    targetPath.startsWith('\\\\') ||
-    targetPath.startsWith('//') ||
-    /^\\\\\?\\unc\\/i.test(targetPath)
-  ) {
+  // Reject UNC / network shares and mixed-slash prefixes (\\, //, \/, /\)
+  if (/^[\\/]{2}/.test(targetPath)) {
+    return false;
+  }
+  // On Windows, require an explicit drive letter prefix to reject drive-relative rooted paths (\foo\bar)
+  if (process.platform === 'win32' && !/^[a-zA-Z]:[\\/]/.test(targetPath)) {
     return false;
   }
   return path.isAbsolute(targetPath);
@@ -132,7 +134,7 @@ function isWithinBaseDir(baseDir, candidate) {
   const baseNorm = normalizePathForCompare(baseDir);
   const targetNorm = normalizePathForCompare(candidate);
   const rel = path.relative(baseNorm, targetNorm);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 export function isAllowedAudioPathSync(targetPath, musicFolders) {
@@ -187,6 +189,12 @@ export async function resolveAllowedLibraryFile(
   } catch {
     return null;
   }
+
+  const realExt = path.extname(realTarget).toLowerCase();
+  const validRealExt = allowLrcSibling
+    ? realExt === '.lrc' || AUDIO_EXTENSIONS.includes(realExt)
+    : AUDIO_EXTENSIONS.includes(realExt);
+  if (!validRealExt) return null;
 
   for (const folder of matchingFolders) {
     try {

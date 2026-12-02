@@ -34,6 +34,7 @@ import {
   onMainIpc,
   isAllowedAudioPathSync,
   isAllowedSongIdSync,
+  isSafeLocalPath,
 } from './security.js';
 import { pushLocaleToPlugins } from './plugins/plugin-manager.js';
 import {
@@ -48,6 +49,7 @@ import {
   hasLegacyMetadata,
 } from './music-library.js';
 import {
+  getMainWindow,
   toggleMiniMode,
   minimizeWindow,
   maximizeWindow,
@@ -93,6 +95,18 @@ import { loadPlaylists, refreshPlaylistsMetadata } from './playlists.js';
 
 // 手动导入时递增，使进行中的自动同步结果作废
 let syncGeneration = 0;
+let syncFolderInFlight = null;
+
+function isValidStatsObject(stats) {
+  return Boolean(
+    stats &&
+    typeof stats === 'object' &&
+    !Array.isArray(stats) &&
+    stats.plays &&
+    typeof stats.plays === 'object' &&
+    !Array.isArray(stats.plays)
+  );
+}
 
 // 启动预热句柄：在渲染进程解析 HTML/CSS/ESM 期间异步预读上次曲目的封面与歌词，
 // 让 app:bootstrap 可以直接带回结果；若冷缓存耗时较长则不阻塞首屏，后续常规 IPC 无缝复用在途任务。
@@ -175,7 +189,7 @@ async function loadSavedMusicList() {
 // 统计中清理已不在音乐库中的歌曲记录
 function pruneStatsForLibrary(validPaths) {
   const raw = store.get('stats');
-  if (!raw || !raw.plays) return;
+  if (!isValidStatsObject(raw)) return;
   store.set('stats', pruneStats(raw, new Set(validPaths)));
 }
 
@@ -210,29 +224,51 @@ function normalizePlaybackState(raw) {
 // 注册全部渲染进程 ↔ 主进程 IPC 通道；频道名与 preload API 一一对应
 export function registerIpcHandlers() {
   handleMainIpc('folders:add', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({ properties: ['openDirectory'] });
-    if (canceled) return { playlist: store.get('cachedPlaylist') || [], duplicate: false };
+    const win = getMainWindow();
+    const { canceled, filePaths } =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+        : await dialog.showOpenDialog({ properties: ['openDirectory'] });
+    if (canceled || !filePaths?.[0]) {
+      return { playlist: store.get('cachedPlaylist') || [], duplicate: false };
+    }
 
     const folderPath = filePaths[0];
+    if (!isSafeLocalPath(folderPath)) {
+      return { playlist: store.get('cachedPlaylist') || [], duplicate: false };
+    }
     const folders = getMusicFolders();
-    if (folders.includes(folderPath)) {
+    const isDuplicate =
+      process.platform === 'win32'
+        ? folders.some((p) => p.toLowerCase() === folderPath.toLowerCase())
+        : folders.includes(folderPath);
+    if (isDuplicate) {
       return { playlist: store.get('cachedPlaylist') || [], duplicate: true };
     }
 
-    syncGeneration++; // 作废进行中的自动同步
+    const gen = ++syncGeneration; // 作废进行中的自动同步与过期扫描
     const next = [...folders, folderPath];
     store.set('musicFolders', next);
     const playlist = await scanAllFolders(next);
+    if (gen !== syncGeneration) {
+      return { playlist: store.get('cachedPlaylist') || [], duplicate: false };
+    }
     store.set('cachedPlaylist', playlist);
     return { playlist, duplicate: false };
   });
 
   handleMainIpc('folders:remove', async (event, folderPath) => {
     if (typeof folderPath !== 'string') return { playlist: store.get('cachedPlaylist') || [] };
-    syncGeneration++;
-    const next = getMusicFolders().filter((p) => p !== folderPath);
+    const gen = ++syncGeneration;
+    const next =
+      process.platform === 'win32'
+        ? getMusicFolders().filter((p) => p.toLowerCase() !== folderPath.toLowerCase())
+        : getMusicFolders().filter((p) => p !== folderPath);
     store.set('musicFolders', next);
     const playlist = next.length > 0 ? await scanAllFolders(next) : [];
+    if (gen !== syncGeneration) {
+      return { playlist: store.get('cachedPlaylist') || [] };
+    }
     store.set('cachedPlaylist', playlist);
     pruneStatsForLibrary(playlist.map((s) => s.path));
     return { playlist };
@@ -247,7 +283,7 @@ export function registerIpcHandlers() {
     ]);
     const playlists = loadPlaylists();
     const playQueue = getPlayQueue();
-    const playbackState = store.get('playbackState') || null;
+    const playbackState = normalizePlaybackState(store.get('playbackState'));
 
     let initialCover = null;
     let initialLyrics = null;
@@ -294,30 +330,37 @@ export function registerIpcHandlers() {
   });
 
   handleMainIpc('app:syncFolder', async () => {
-    const gen = syncGeneration;
-    const folders = getMusicFolders();
-    if (folders.length === 0) return null;
+    if (syncFolderInFlight) return syncFolderInFlight;
+    const run = (async () => {
+      const gen = syncGeneration;
+      const folders = getMusicFolders();
+      if (folders.length === 0) return null;
 
-    const diskPaths = await collectDiskPaths(folders);
-    const uniquePaths = [...new Set(diskPaths)];
+      const diskPaths = await collectDiskPaths(folders);
+      const uniquePaths = [...new Set(diskPaths)];
 
-    const cached = store.get('cachedPlaylist') || [];
-    const { added, removed } = diffPlaylistPaths(
-      cached.map((s) => s.path),
-      uniquePaths
-    );
-    if (added.length === 0 && removed.length === 0)
-      return { added: 0, removed: 0, playlist: cached };
-    if (gen !== syncGeneration) return null; // 扫描期间用户修改了文件夹列表
+      const cached = store.get('cachedPlaylist') || [];
+      const { added, removed } = diffPlaylistPaths(
+        cached.map((s) => s.path),
+        uniquePaths
+      );
+      if (added.length === 0 && removed.length === 0)
+        return { added: 0, removed: 0, playlist: cached };
+      if (gen !== syncGeneration) return null; // 扫描期间用户修改了文件夹列表
 
-    const newEntries = [];
-    for (const p of added) newEntries.push(await parseAudioFile(p));
-    if (gen !== syncGeneration) return null;
+      const newEntries = [];
+      for (const p of added) newEntries.push(await parseAudioFile(p));
+      if (gen !== syncGeneration) return null;
 
-    const playlist = applySyncToPlaylist(cached, newEntries, removed);
-    store.set('cachedPlaylist', playlist);
-    if (removed.length > 0) pruneStatsForLibrary(playlist.map((s) => s.path));
-    return { added: added.length, removed: removed.length, playlist };
+      const playlist = applySyncToPlaylist(cached, newEntries, removed);
+      store.set('cachedPlaylist', playlist);
+      if (removed.length > 0) pruneStatsForLibrary(playlist.map((s) => s.path));
+      return { added: added.length, removed: removed.length, playlist };
+    })().finally(() => {
+      if (syncFolderInFlight === run) syncFolderInFlight = null;
+    });
+    syncFolderInFlight = run;
+    return run;
   });
 
   handleMainIpc('app:getCover', async (event, filePath, songMeta) => {
@@ -341,7 +384,7 @@ export function registerIpcHandlers() {
   });
 
   handleMainIpc('app:loadPlaybackState', async () => {
-    return store.get('playbackState') || null;
+    return normalizePlaybackState(store.get('playbackState'));
   });
 
   // 播放队列快照：渲染进程整体推送当前队列，主进程只做校验与落盘
@@ -351,10 +394,17 @@ export function registerIpcHandlers() {
   });
 
   handleMainIpc('app:getLyrics', async (event, audioPath, songMeta = null) => {
-    if (startupPrefetch && startupPrefetch.songPath === audioPath) {
-      const pending = startupPrefetch.lyricsPromise;
-      startupPrefetch = null;
-      return pending;
+    if (startupPrefetch) {
+      if (startupPrefetch.songPath === audioPath) {
+        const pending = startupPrefetch.lyricsPromise;
+        startupPrefetch = null;
+        const prefetched = await pending;
+        if (prefetched || !(songMeta && getPluginEnabledIds().length > 0)) {
+          return prefetched;
+        }
+      } else {
+        startupPrefetch = null;
+      }
     }
     let meta = songMeta;
     if (!meta && typeof audioPath === 'string') {
@@ -516,7 +566,7 @@ export function registerIpcHandlers() {
 
   handleMainIpc('stats:get', () => {
     const stats = store.get('stats');
-    return stats && stats.plays ? stats : emptyStats();
+    return isValidStatsObject(stats) ? stats : emptyStats();
   });
 
   handleMainIpc('stats:recordPlay', (event, songPath, kind, songMeta = null) => {
@@ -529,7 +579,7 @@ export function registerIpcHandlers() {
     }
     const raw = store.get('stats');
     const next = recordPlay(
-      raw && raw.plays ? raw : emptyStats(),
+      isValidStatsObject(raw) ? raw : emptyStats(),
       songPath,
       kind,
       Date.now(),

@@ -16,6 +16,10 @@ import { isTaskbarLyricsEnabled, setTaskbarLyricsEnabled } from '../taskbar/task
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TRAY_MENU_HTML_PATH = path.join(__dirname, '../tray/tray-menu.html');
 const TRAY_MENU_PRELOAD_PATH = path.join(__dirname, '../preload/tray-menu-preload.js');
+const EXPECTED_TRAY_MENU_PATH =
+  process.platform === 'win32'
+    ? path.resolve(TRAY_MENU_HTML_PATH).toLowerCase()
+    : path.resolve(TRAY_MENU_HTML_PATH);
 
 const SHADOW_PAD = 12;
 const EDGE_GAP = 8;
@@ -27,6 +31,10 @@ let menuWindow = null;
 let windowLoaded = false;
 let ipcBound = false;
 let themeListenerBound = false;
+let onReadyListener = null;
+let onActionListener = null;
+let onCloseListener = null;
+let onThemeUpdatedListener = null;
 let showSeq = 0;
 let pendingShow = null; // { seq, anchorBounds, anchorCursor }
 let lastHiddenAt = 0;
@@ -43,6 +51,18 @@ const trackState = {
   playing: false,
 };
 
+function normalizeFileUrlToPath(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'file:') return null;
+    const resolved = path.resolve(fileURLToPath(parsed));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  } catch {
+    return null;
+  }
+}
+
 function isTrayMenuAlive() {
   return Boolean(menuWindow && !menuWindow.isDestroyed());
 }
@@ -52,7 +72,24 @@ function isTrayMenuVisible() {
 }
 
 function isTrayMenuSender(event) {
-  return Boolean(isTrayMenuAlive() && event && event.sender === menuWindow.webContents);
+  if (
+    !isTrayMenuAlive() ||
+    menuWindow.webContents.isDestroyed() ||
+    !event ||
+    event.sender !== menuWindow.webContents
+  ) {
+    return false;
+  }
+  const frame = event.senderFrame;
+  if (!frame || frame !== menuWindow.webContents.mainFrame) return false;
+  return normalizeFileUrlToPath(frame.url) === EXPECTED_TRAY_MENU_PATH;
+}
+
+function sendToMainWindow(channel, ...args) {
+  const win = getMainWindow();
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, ...args);
+  }
 }
 
 function buildStatePayload(seq = showSeq) {
@@ -94,7 +131,7 @@ function buildStatePayload(seq = showSeq) {
 }
 
 function sendState(seq = showSeq) {
-  if (!isTrayMenuAlive() || !windowLoaded) return;
+  if (!isTrayMenuAlive() || !windowLoaded || menuWindow.webContents.isDestroyed()) return;
   try {
     menuWindow.webContents.send('tray-menu:state', buildStatePayload(seq));
   } catch {}
@@ -149,7 +186,7 @@ function handleAction(action) {
 
   switch (action) {
     case 'play-pause':
-      if (mainAlive) mainWin.webContents.send('tray-play-pause');
+      sendToMainWindow('tray-play-pause');
       if (trackState.songPath) {
         trackState.playing = !trackState.playing;
         sendState(showSeq);
@@ -157,22 +194,26 @@ function handleAction(action) {
       break;
 
     case 'prev':
-      if (mainAlive) mainWin.webContents.send('tray-prev');
+      sendToMainWindow('tray-prev');
       break;
 
     case 'next':
-      if (mainAlive) mainWin.webContents.send('tray-next');
+      sendToMainWindow('tray-next');
       break;
 
-    case 'toggle-desktop-lyrics':
-      toggleDesktopLyrics();
+    case 'toggle-desktop-lyrics': {
+      const next = toggleDesktopLyrics();
+      sendToMainWindow('desktop-lyrics:changed', Boolean(next));
       sendState(showSeq);
       break;
+    }
 
-    case 'toggle-taskbar-lyrics':
-      setTaskbarLyricsEnabled(!isTaskbarLyricsEnabled());
+    case 'toggle-taskbar-lyrics': {
+      const next = setTaskbarLyricsEnabled(!isTaskbarLyricsEnabled());
+      sendToMainWindow('taskbar-lyrics:changed', Boolean(next));
       sendState(showSeq);
       break;
+    }
 
     case 'toggle-window':
       hideWindowsTrayMenu();
@@ -180,6 +221,7 @@ function handleAction(action) {
         if (mainWin.isVisible() && !mainWin.isMinimized()) {
           mainWin.hide();
         } else {
+          if (process.platform === 'darwin') app.show();
           if (mainWin.isMinimized()) mainWin.restore();
           mainWin.show();
           mainWin.focus();
@@ -202,7 +244,7 @@ function bindIpcOnce() {
   if (ipcBound) return;
   ipcBound = true;
 
-  ipcMain.on('tray-menu:ready', (event, metrics) => {
+  onReadyListener = (event, metrics) => {
     if (!isTrayMenuSender(event)) return;
     if (!pendingShow || metrics?.showSeq !== pendingShow.seq) return;
     const req = pendingShow;
@@ -218,28 +260,35 @@ function bindIpcOnce() {
     menuWindow.setAlwaysOnTop(true, 'pop-up-menu');
     menuWindow.show();
     menuWindow.focus();
-    try {
-      menuWindow.webContents.send('tray-menu:shown', req.seq);
-    } catch {}
-  });
+    if (!menuWindow.webContents.isDestroyed()) {
+      try {
+        menuWindow.webContents.send('tray-menu:shown', req.seq);
+      } catch {}
+    }
+  };
 
-  ipcMain.on('tray-menu:action', (event, action) => {
+  onActionListener = (event, action) => {
     if (!isTrayMenuSender(event)) return;
     if (typeof action === 'string') handleAction(action);
-  });
+  };
 
-  ipcMain.on('tray-menu:close', (event) => {
+  onCloseListener = (event) => {
     if (!isTrayMenuSender(event)) return;
     hideWindowsTrayMenu();
-  });
+  };
+
+  ipcMain.on('tray-menu:ready', onReadyListener);
+  ipcMain.on('tray-menu:action', onActionListener);
+  ipcMain.on('tray-menu:close', onCloseListener);
 }
 
 function bindThemeListenerOnce() {
   if (themeListenerBound) return;
   themeListenerBound = true;
-  nativeTheme.on('updated', () => {
+  onThemeUpdatedListener = () => {
     if (isTrayMenuVisible()) sendState(showSeq);
-  });
+  };
+  nativeTheme.on('updated', onThemeUpdatedListener);
 }
 
 function ensureCoverForCurrentTrack() {
@@ -315,7 +364,20 @@ function ensureMenuWindow() {
     }
   });
 
-  menuWindow.loadFile(TRAY_MENU_HTML_PATH);
+  menuWindow.webContents.on('render-process-gone', () => {
+    windowLoaded = false;
+    pendingShow = null;
+    if (isTrayMenuAlive()) {
+      menuWindow.destroy();
+    }
+    menuWindow = null;
+  });
+
+  menuWindow.loadFile(TRAY_MENU_HTML_PATH).catch((err) => {
+    windowLoaded = false;
+    pendingShow = null;
+    console.warn('[Dreamisle] failed to load tray menu window', err);
+  });
   return menuWindow;
 }
 
@@ -407,6 +469,20 @@ export function getTrayMenuWindowForTest() {
 export function disposeWindowsTrayMenu() {
   pendingShow = null;
   coverResolveToken++;
+  if (ipcBound) {
+    if (onReadyListener) ipcMain.removeListener('tray-menu:ready', onReadyListener);
+    if (onActionListener) ipcMain.removeListener('tray-menu:action', onActionListener);
+    if (onCloseListener) ipcMain.removeListener('tray-menu:close', onCloseListener);
+    onReadyListener = null;
+    onActionListener = null;
+    onCloseListener = null;
+    ipcBound = false;
+  }
+  if (themeListenerBound) {
+    if (onThemeUpdatedListener) nativeTheme.removeListener('updated', onThemeUpdatedListener);
+    onThemeUpdatedListener = null;
+    themeListenerBound = false;
+  }
   if (isTrayMenuAlive()) {
     menuWindow.destroy();
     menuWindow = null;
