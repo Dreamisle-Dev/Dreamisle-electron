@@ -14,6 +14,9 @@ const ALLOWED_PLUGIN_STATUSES = new Set([
 ]);
 const ALLOWED_LOG_LEVELS = new Set(['info', 'warn', 'error', 'debug']);
 const SAFE_QR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_QR_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,([a-z0-9+/=\s]+)$/i;
+const DANGEROUS_SVG_RE =
+  /<\s*(?:script|foreignobject|iframe|object|embed|animate|set|use|image|style)\b|<!(?:doctype|entity)|\bon[a-z]+\s*=|javascript:|(?:xlink:)?href\s*=|url\s*\(/i;
 
 function safePluginStatus(status) {
   return ALLOWED_PLUGIN_STATUSES.has(status) ? status : 'stopped';
@@ -26,7 +29,20 @@ function safeLogLevel(level) {
 function sanitizeQrDataUrl(url) {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
-  return SAFE_QR_DATA_URL_RE.test(trimmed) ? trimmed : '';
+  if (!trimmed || trimmed.length > 512 * 1024) return '';
+  if (SAFE_QR_DATA_URL_RE.test(trimmed)) return trimmed;
+  if (trimmed.length <= 64 * 1024) {
+    const m = SAFE_QR_SVG_DATA_URL_RE.exec(trimmed);
+    if (m) {
+      try {
+        const svg = atob(m[1].replace(/\s+/g, '')).trim();
+        if (/^<svg[\s>]/i.test(svg) && /<\/svg>\s*$/i.test(svg) && !DANGEROUS_SVG_RE.test(svg)) {
+          return trimmed;
+        }
+      } catch {}
+    }
+  }
+  return '';
 }
 
 let bound = false;

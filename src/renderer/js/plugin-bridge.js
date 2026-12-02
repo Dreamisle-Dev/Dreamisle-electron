@@ -5,15 +5,17 @@ import { state } from './state.js';
 import { audio, currentTimeEl, iconLoop, iconOne, iconShuffle, volumeHud } from './dom.js';
 import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import {
+  pausePlayback,
   playNext,
   playPrev,
   playSong,
   pushTaskbarPlayback,
   resetShuffle,
+  resumeOrPlayCurrent,
   saveStateOnChange,
   syncAudioPrefetchQueue,
   syncShuffleCurrent,
-  updatePlayButton,
+  togglePlayPause,
 } from './playback.js';
 import {
   appendSongsToQueue,
@@ -96,37 +98,24 @@ async function executeHostAction(pluginId, method, params = {}) {
       };
     }
     case 'player.play': {
-      if (audio.paused) {
-        if (state.currentIndex === -1 && state.songs.length > 0) {
-          playSong(0);
-        } else if (state.songs.length > 0) {
-          updatePlayButton(true);
-          audio.play().catch(() => updatePlayButton(false));
-        }
+      if (state.songs.length > 0) {
+        resumeOrPlayCurrent();
         saveStateOnChange();
       }
       return true;
     }
     case 'player.pause': {
       if (!audio.paused) {
-        audio.pause();
-        updatePlayButton(false);
+        pausePlayback();
         saveStateOnChange();
       }
       return true;
     }
     case 'player.toggle': {
-      if (audio.paused) {
-        if (state.currentIndex === -1 && state.songs.length > 0) playSong(0);
-        else if (state.songs.length > 0) {
-          updatePlayButton(true);
-          audio.play().catch(() => updatePlayButton(false));
-        }
-      } else {
-        audio.pause();
-        updatePlayButton(false);
+      if (state.songs.length > 0) {
+        togglePlayPause();
+        saveStateOnChange();
       }
-      saveStateOnChange();
       return true;
     }
     case 'player.next': {

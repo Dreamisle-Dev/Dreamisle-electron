@@ -5,7 +5,7 @@ import { t } from '../../shared/i18n.js';
 import { state } from './state.js';
 import { audio, playlistDrawer, playlistsDrawer, helpOverlayEl } from './dom.js';
 import { toggleLyricsTranslation } from './lyrics.js';
-import { updatePlayButton } from './playback.js';
+import { resumeOrPlayCurrent } from './playback.js';
 import { closeAlbums, closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 import universalLyricParser from '../../shared/universal-lyric-parser.js';
 import { renderWordSpans, updateWordSpansProgress } from '../../shared/lyric-word-dom.js';
@@ -719,12 +719,13 @@ function createLineNode(index, line, initialOffset) {
     e.stopPropagation();
     clearBrowseMode();
     if (Number.isFinite(line.time)) {
-      audio.currentTime = Math.max(0, line.time / 1000);
+      const targetSec = Math.max(0, line.time / 1000);
       if (audio.paused) {
-        updatePlayButton(true);
-        audio.play().catch(() => updatePlayButton(false));
+        resumeOrPlayCurrent({ seekToSec: targetSec });
+      } else {
+        audio.currentTime = targetSec;
       }
-      const timeMs = audio.currentTime * 1000;
+      const timeMs = targetSec * 1000;
       if (currentMode === 'clock') updateClockModeFrame(timeMs, performance.now());
       else updateLadderWindow(timeMs);
       startLoop();
@@ -1054,12 +1055,13 @@ function createUpcomingItem(index, line) {
     e.stopPropagation();
     clearBrowseMode();
     if (Number.isFinite(line.time)) {
-      audio.currentTime = Math.max(0, line.time / 1000);
+      const targetSec = Math.max(0, line.time / 1000);
       if (audio.paused) {
-        updatePlayButton(true);
-        audio.play().catch(() => updatePlayButton(false));
+        resumeOrPlayCurrent({ seekToSec: targetSec });
+      } else {
+        audio.currentTime = targetSec;
       }
-      updateLadderWindow(audio.currentTime * 1000);
+      updateLadderWindow(targetSec * 1000);
       startLoop();
     }
   });

@@ -38,7 +38,7 @@ import {
 } from './dom.js';
 import { escapeHtml, formatTime, showSyncToast } from './helpers.js';
 import { setQueue } from './playlist.js';
-import { playSong, updatePlayButton, saveStateOnChange } from './playback.js';
+import { playSong, togglePlayPause, saveStateOnChange } from './playback.js';
 import { closeLyricStage, closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 
 // 固定 15 槽位卡片池覆盖 ±6 预挂载视窗与翻面保活，全程 0 DOM 建删
@@ -743,22 +743,7 @@ function handlePrimaryAlbumAction() {
   const album = filteredAlbums[activeIdx];
   if (!album) return;
   if (isAlbumQueueActive(album)) {
-    if (audio.paused) {
-      if (state.currentIndex === -1 && state.songs.length > 0) playSong(0);
-      else if (state.songs.length > 0) {
-        updatePlayButton(true);
-        audio.play().catch(() => {
-          updatePlayButton(false);
-          if (isAlbumsOpen()) {
-            syncDockControls();
-            syncAllCardStates();
-          }
-        });
-      }
-    } else {
-      audio.pause();
-      updatePlayButton(false);
-    }
+    togglePlayPause();
     saveStateOnChange();
     syncDockControls();
     syncAllCardStates();

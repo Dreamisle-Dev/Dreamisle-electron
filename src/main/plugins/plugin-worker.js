@@ -43,6 +43,38 @@ if (typeof module.register === 'function') {
   module.register(`data:text/javascript;base64,${Buffer.from(loaderHookCode).toString('base64')}`);
 }
 
+function isSafeStaticSvgQrDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string' || dataUrl.length > 64 * 1024) return false;
+  const m = /^data:image\/svg\+xml;base64,([a-z0-9+/=\s]+)$/i.exec(dataUrl);
+  if (!m) return false;
+  let svg = '';
+  try {
+    svg = Buffer.from(m[1].replace(/\s+/g, ''), 'base64').toString('utf8').trim();
+  } catch {
+    return false;
+  }
+  if (!svg || !/^<svg[\s>]/i.test(svg) || !/<\/svg>\s*$/i.test(svg)) return false;
+  // 严格禁止任何脚本、事件属性、外链、动画、foreignObject、实体展开
+  if (
+    /<\s*(?:script|foreignobject|iframe|object|embed|animate|set|use|image|style)\b|<!(?:doctype|entity)|\bon[a-z]+\s*=|javascript:|(?:xlink:)?href\s*=|url\s*\(/i.test(
+      svg
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isSafeQrDataUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 * 1024) return false;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  return isSafeStaticSvgQrDataUrl(trimmed);
+}
+
 const port = process.parentPort;
 if (!port) {
   process.exit(1);
@@ -505,12 +537,7 @@ async function dispatchRpc(method, params, signal) {
         throw new PluginError('INTERNAL_ERROR', 'QR login start returned empty or invalid key');
       }
       const rawQrDataUrl = typeof res?.qrDataUrl === 'string' ? res.qrDataUrl.trim() : '';
-      const qrDataUrl =
-        rawQrDataUrl &&
-        rawQrDataUrl.length <= 512 * 1024 &&
-        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawQrDataUrl)
-          ? rawQrDataUrl
-          : undefined;
+      const qrDataUrl = isSafeQrDataUrl(rawQrDataUrl) ? rawQrDataUrl : undefined;
       const qrText =
         typeof res?.qrText === 'string' && res.qrText.trim()
           ? res.qrText.trim().slice(0, 4096)

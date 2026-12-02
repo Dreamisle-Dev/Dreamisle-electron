@@ -11,7 +11,7 @@ import {
   miniLyricNext2El,
   btnLyricTranslation,
 } from './dom.js';
-import { updatePlayButton } from './playback.js';
+import { resumeOrPlayCurrent } from './playback.js';
 import universalLyricParser from '../../shared/universal-lyric-parser.js';
 import {
   parseBilingualLyrics,
@@ -391,10 +391,11 @@ export function renderLyricsToDom() {
       if (!isStatic) {
         p.onclick = () => {
           if (!Number.isFinite(line.time)) return;
-          audio.currentTime = Math.max(0, line.time / 1000);
+          const targetSec = Math.max(0, line.time / 1000);
           if (audio.paused) {
-            updatePlayButton(true);
-            audio.play().catch(() => updatePlayButton(false));
+            resumeOrPlayCurrent({ seekToSec: targetSec });
+          } else {
+            audio.currentTime = targetSec;
           }
         };
       } else {

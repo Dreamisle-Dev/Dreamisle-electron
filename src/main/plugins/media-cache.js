@@ -16,7 +16,9 @@ export const MAX_CACHE_ENTRIES = 12;
 export const MAX_SINGLE_TRACK_BYTES = 150 * 1024 * 1024;
 export const FAR_SEEK_BYPASS_THRESHOLD = 1024 * 1024; // 距已缓冲尾部超过 1MB 的跳转直接走上游 Range 透传
 const READ_CHUNK_SIZE = 64 * 1024;
-const IDLE_CHUNK_TIMEOUT_MS = 12000;
+const IDLE_CHUNK_TIMEOUT_MS = 8000;
+const UPSTREAM_CONNECT_TIMEOUT_MS = 12000;
+export const PASSTHROUGH_IDLE_TIMEOUT_MS = 10000;
 const MAX_RESUME_RETRIES = 4;
 const RESUME_BACKOFF_MS = [350, 800, 1500, 2500];
 const LOCAL_PRELOAD_DELAY_MS = 900;
@@ -163,6 +165,62 @@ function waitWithSignal(promise, signal) {
 }
 
 /**
+ * 为透传模式（passthrough）的 Web ReadableStream 附加分片空闲超时，
+ * 防止弱网 TCP 黑洞阻塞（无 RST/FIN）导致 <audio> 永久静默挂死。
+ */
+export function wrapStreamWithIdleTimeout(
+  bodyStream,
+  timeoutMs = PASSTHROUGH_IDLE_TIMEOUT_MS,
+  { signal = null, onTimeout = null } = {}
+) {
+  if (!bodyStream || typeof bodyStream.getReader !== 'function' || !(timeoutMs > 0)) {
+    return bodyStream;
+  }
+  const reader = bodyStream.getReader();
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    reader.cancel().catch(() => {});
+  };
+  return new ReadableStream({
+    async pull(controller) {
+      if (signal?.aborted) {
+        cleanup();
+        controller.close();
+        return;
+      }
+      try {
+        const { done, value } = await readChunkWithIdleTimeout(reader, timeoutMs, () => {
+          cleanup();
+          try {
+            if (typeof onTimeout === 'function') onTimeout();
+          } catch {}
+        });
+        if (done) {
+          closed = true;
+          controller.close();
+          return;
+        }
+        if (value && value.byteLength > 0) {
+          controller.enqueue(value);
+        }
+      } catch (err) {
+        cleanup();
+        if (signal?.aborted) {
+          controller.close();
+          return;
+        }
+        controller.error(err);
+      }
+    },
+    cancel() {
+      cleanup();
+    },
+  });
+}
+
+/**
  * 创建在线音频缓存与预载调度器（依赖注入便于单元测试与 Electron 主进程解耦）。
  */
 export function createMediaCacheManager({
@@ -170,10 +228,13 @@ export function createMediaCacheManager({
   resolveStream,
   resolveFallbackStream,
   invalidateStream,
+  onActiveStreamFailed,
   fetchFn = scopedFetch,
   maxTotalBytes = MAX_CACHE_TOTAL_BYTES,
   maxEntries = MAX_CACHE_ENTRIES,
   maxSingleTrackBytes = MAX_SINGLE_TRACK_BYTES,
+  idleChunkTimeoutMs = IDLE_CHUNK_TIMEOUT_MS,
+  connectTimeoutMs = UPSTREAM_CONNECT_TIMEOUT_MS,
 } = {}) {
   const entries = new Map(); // cacheKey -> CacheEntry
   const pendingDeleteEntries = new Set(); // 等待 reader/writer 释放后删除的条目（计入磁盘配额）
@@ -348,7 +409,7 @@ export function createMediaCacheManager({
       method: method === 'HEAD' ? 'HEAD' : 'GET',
       headers,
       signal,
-      timeoutMs: 25000,
+      timeoutMs: connectTimeoutMs,
     });
   }
 
@@ -394,7 +455,31 @@ export function createMediaCacheManager({
             const reqAc = new AbortController();
             const onOuterAbort = () => reqAc.abort();
             ac.signal.addEventListener('abort', onOuterAbort, { once: true });
+            let shouldRetryConnect = false;
             try {
+              // 连续重连第 2 次及以上时主动刷新一次直链，规避失效/黑洞 CDN 边缘节点
+              if (retryCount >= 2 && !currentResolved.isFallback && !ac.signal.aborted) {
+                if (typeof invalidateStream === 'function') {
+                  invalidateStream(entry.pluginId, entry.trackId, entry.quality);
+                }
+                try {
+                  const direct = await resolveStream(entry.pluginId, entry.trackId, {
+                    quality: entry.quality,
+                    forceRefresh: true,
+                  });
+                  if (direct?.stream?.url) {
+                    currentResolved = {
+                      stream: direct.stream,
+                      permissions: direct.permissions,
+                      streamPluginId: entry.pluginId,
+                      isFallback: false,
+                    };
+                    entry.stream = direct.stream;
+                    entry.permissions = direct.permissions;
+                  }
+                } catch {}
+              }
+
               let res = await openUpstreamForRange(currentResolved, rangeHeader, reqAc.signal);
               // 直链中途过期（403/410）：仅从同一插件刷新直链续传，禁止把跨插件 fallback 字节拼接到半截缓存文件
               if ((res.status === 403 || res.status === 410) && !ac.signal.aborted) {
@@ -491,9 +576,24 @@ export function createMediaCacheManager({
               }
               currentUpstream = res;
               currentReqAc = reqAc;
+            } catch (connErr) {
+              if (ac.signal.aborted || disposed) break;
+              const isRetryableConn =
+                connErr?.code === 'TIMEOUT' ||
+                connErr?.code === 'NETWORK_ERROR' ||
+                (connErr?.status >= 500 && connErr?.status < 600);
+              if (isRetryableConn && retryCount < MAX_RESUME_RETRIES) {
+                const delay = RESUME_BACKOFF_MS[Math.min(retryCount, RESUME_BACKOFF_MS.length - 1)];
+                retryCount++;
+                shouldRetryConnect = true;
+                await sleepAbortable(delay, ac.signal);
+              } else {
+                throw connErr;
+              }
             } finally {
               ac.signal.removeEventListener('abort', onOuterAbort);
             }
+            if (shouldRetryConnect) continue;
           }
 
           const upstream = currentUpstream;
@@ -541,7 +641,7 @@ export function createMediaCacheManager({
               while (!ac.signal.aborted && !disposed) {
                 const { done, value } = await readChunkWithIdleTimeout(
                   reader,
-                  IDLE_CHUNK_TIMEOUT_MS,
+                  idleChunkTimeoutMs,
                   abortUpstreamRead
                 );
                 if (done) break;
@@ -560,6 +660,7 @@ export function createMediaCacheManager({
 
                 await fh.write(buf, 0, buf.byteLength, entry.downloadedBytes);
                 entry.downloadedBytes += buf.byteLength;
+                entry.lastProgressAt = Date.now();
                 retryCount = 0;
                 notifyWaiters(entry);
               }
@@ -631,6 +732,17 @@ export function createMediaCacheManager({
           entries.delete(entry.key);
         }
         notifyWaiters(entry);
+        // 正在播放的曲目中途下载彻底失败：主动向渲染层上报错误，避免 <audio> 静默卡死无提示
+        if (
+          entry.priority === 'active' &&
+          !disposed &&
+          !ac.signal.aborted &&
+          typeof onActiveStreamFailed === 'function'
+        ) {
+          try {
+            onActiveStreamFailed(entry.songUri, err);
+          } catch {}
+        }
       } finally {
         entry.writerOpen = false;
         if (fh) {
@@ -811,6 +923,7 @@ export function createMediaCacheManager({
     method,
     rangeHeader,
     signal,
+    retryToken = null,
   }) {
     const key = makeCacheKey(pluginId, trackId, quality);
     activeKey = key;
@@ -818,7 +931,29 @@ export function createMediaCacheManager({
     failedPreloadUntil.delete(key);
 
     // 1. 已有缓存或正在预载/下载中：立即提升为 active 优先级并中止其他非当前下载
-    const existing = entries.get(key);
+    let existing = entries.get(key);
+    let forceRefreshStream = false;
+    // 渲染层显式发起新一轮恢复重连（?retry=<新token>），或原下载条目长期无字节推进（假死）：
+    // 已完整落盘的 complete 缓存直接复用；同一 retryToken 内的并发/seek Range 请求复用刚建好的新条目；
+    // 不同 retryToken 的未完成/初始化中条目一律淘汰重拉并刷新直链，避免继续挂在死 socket 上。
+    if (existing && existing.state !== 'complete') {
+      const isNewRetry = Boolean(retryToken && existing.retryToken !== retryToken);
+      const stalledTooLong =
+        existing.state === 'downloading' &&
+        Date.now() - (existing.lastProgressAt || existing.lastAccessAt || 0) >
+          idleChunkTimeoutMs * 2;
+      if (isNewRetry || stalledTooLong) {
+        removeEntry(existing, isNewRetry ? 'retry' : 'stalled');
+        if (typeof invalidateStream === 'function') {
+          invalidateStream(pluginId, trackId, quality);
+        }
+        existing = null;
+        forceRefreshStream = true;
+      }
+    } else if (!existing && retryToken) {
+      forceRefreshStream = true;
+    }
+
     if (existing && (existing.state === 'complete' || existing.state === 'downloading')) {
       existing.priority = 'active';
       touchEntry(existing);
@@ -882,6 +1017,8 @@ export function createMediaCacheManager({
       waiters: new Set(),
       error: null,
       lastAccessAt: Date.now(),
+      lastProgressAt: Date.now(),
+      retryToken: retryToken || null,
       completedAt: 0,
     };
     entries.set(key, entry);
@@ -891,67 +1028,35 @@ export function createMediaCacheManager({
     const isStale = () => disposed || entries.get(key) !== entry || initAc.signal.aborted;
 
     const initJob = (async () => {
-      let resolved = await resolveStreamWithOptionalFallback(pluginId, trackId, songUri, quality, {
-        forceRefresh: false,
-        silent: false,
-      });
-      if (isStale()) throw makeAbortError();
-
-      let upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
-
-      // 403 / 410：直链过期，失效缓存重拉一次
-      if ((upstream.status === 403 || upstream.status === 410) && !isStale()) {
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-        if (typeof invalidateStream === 'function') {
-          invalidateStream(pluginId, trackId, quality);
-        }
-        resolved = await resolveStreamWithOptionalFallback(pluginId, trackId, songUri, quality, {
-          forceRefresh: true,
-          silent: false,
-        });
-        if (isStale()) throw makeAbortError();
-        upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
-      }
-
-      if (isStale()) {
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-        throw makeAbortError();
-      }
-
-      if (!upstream.ok && upstream.status !== 206) {
-        const errCode = upstream.status === 403 ? 'GEO_BLOCKED' : 'NETWORK_ERROR';
-        const errStatus = upstream.status;
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-
-        // 若尚未走过 fallback，尝试跨插件兜底音源
-        if (!resolved.isFallback && typeof resolveFallbackStream === 'function' && !isStale()) {
-          const fb = await resolveFallbackStream(songUri, {
-            failedPluginId: pluginId,
-            errorCode: errCode,
-            quality,
-          }).catch(() => null);
-          if (fb?.stream?.url && !isStale()) {
-            const fbUpstream = await openUpstreamForRange(fb, undefined, initAc.signal, 'GET');
-            if (fbUpstream.ok || fbUpstream.status === 206) {
-              resolved = {
-                stream: fb.stream,
-                permissions: fb.permissions,
-                streamPluginId: fb.pluginId || pluginId,
-                isFallback: true,
-              };
-              upstream = fbUpstream;
-            } else {
-              try {
-                fbUpstream.body?.cancel?.();
-              } catch {}
-            }
+      try {
+        let resolved = await resolveStreamWithOptionalFallback(
+          pluginId,
+          trackId,
+          songUri,
+          quality,
+          {
+            forceRefresh: forceRefreshStream,
+            silent: false,
           }
+        );
+        if (isStale()) throw makeAbortError();
+
+        let upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
+
+        // 403 / 410：直链过期，失效缓存重拉一次
+        if ((upstream.status === 403 || upstream.status === 410) && !isStale()) {
+          try {
+            upstream.body?.cancel?.();
+          } catch {}
+          if (typeof invalidateStream === 'function') {
+            invalidateStream(pluginId, trackId, quality);
+          }
+          resolved = await resolveStreamWithOptionalFallback(pluginId, trackId, songUri, quality, {
+            forceRefresh: true,
+            silent: false,
+          });
+          if (isStale()) throw makeAbortError();
+          upstream = await openUpstreamForRange(resolved, undefined, initAc.signal, 'GET');
         }
 
         if (isStale()) {
@@ -962,48 +1067,91 @@ export function createMediaCacheManager({
         }
 
         if (!upstream.ok && upstream.status !== 206) {
-          const err = new Error(`Upstream audio server responded ${errStatus}`);
-          err.code = errCode;
-          err.status = errStatus;
-          throw err;
-        }
-      }
-
-      const totalLength = parseContentLengthHeader(upstream);
-      const contentType = normalizeAudioContentType(
-        upstream.headers.get('content-type'),
-        resolved.stream.mimeType
-      );
-
-      // 无已知 Content-Length 或体积超过单曲上限：不写盘，直接透传给 <audio>
-      if (!totalLength || totalLength > maxSingleTrackBytes) {
-        if (entries.get(key) === entry) entries.delete(key);
-        if (callerAbandoned) {
+          const errCode = upstream.status === 403 ? 'GEO_BLOCKED' : 'NETWORK_ERROR';
+          const errStatus = upstream.status;
           try {
             upstream.body?.cancel?.();
           } catch {}
+
+          // 若尚未走过 fallback，尝试跨插件兜底音源
+          if (!resolved.isFallback && typeof resolveFallbackStream === 'function' && !isStale()) {
+            const fb = await resolveFallbackStream(songUri, {
+              failedPluginId: pluginId,
+              errorCode: errCode,
+              quality,
+            }).catch(() => null);
+            if (fb?.stream?.url && !isStale()) {
+              const fbUpstream = await openUpstreamForRange(fb, undefined, initAc.signal, 'GET');
+              if (fbUpstream.ok || fbUpstream.status === 206) {
+                resolved = {
+                  stream: fb.stream,
+                  permissions: fb.permissions,
+                  streamPluginId: fb.pluginId || pluginId,
+                  isFallback: true,
+                };
+                upstream = fbUpstream;
+              } else {
+                try {
+                  fbUpstream.body?.cancel?.();
+                } catch {}
+              }
+            }
+          }
+
+          if (isStale()) {
+            try {
+              upstream.body?.cancel?.();
+            } catch {}
+            throw makeAbortError();
+          }
+
+          if (!upstream.ok && upstream.status !== 206) {
+            const err = new Error(`Upstream audio server responded ${errStatus}`);
+            err.code = errCode;
+            err.status = errStatus;
+            throw err;
+          }
+        }
+
+        const totalLength = parseContentLengthHeader(upstream);
+        const contentType = normalizeAudioContentType(
+          upstream.headers.get('content-type'),
+          resolved.stream.mimeType
+        );
+
+        // 无已知 Content-Length 或体积超过单曲上限：不写盘，直接透传给 <audio>
+        if (!totalLength || totalLength > maxSingleTrackBytes) {
+          if (entries.get(key) === entry) entries.delete(key);
+          if (callerAbandoned) {
+            try {
+              upstream.body?.cancel?.();
+            } catch {}
+            return;
+          }
+          passthroughResult = { mode: 'passthrough', resolved, upstream };
           return;
         }
-        passthroughResult = { mode: 'passthrough', resolved, upstream };
-        return;
-      }
 
-      entry.stream = resolved.stream;
-      entry.permissions = resolved.permissions;
-      entry.totalLength = totalLength;
-      entry.contentType = contentType;
-      evictIfNeeded(key);
-      const fh = await prepareEntryFile(entry);
-      if (isStale()) {
-        try {
-          upstream.body?.cancel?.();
-        } catch {}
-        entry.writerOpen = false;
-        await fh.close().catch(() => {});
-        await unlinkIfSafe(entry);
-        throw makeAbortError();
+        entry.stream = resolved.stream;
+        entry.permissions = resolved.permissions;
+        entry.totalLength = totalLength;
+        entry.contentType = contentType;
+        evictIfNeeded(key);
+        const fh = await prepareEntryFile(entry);
+        if (isStale()) {
+          try {
+            upstream.body?.cancel?.();
+          } catch {}
+          entry.writerOpen = false;
+          await fh.close().catch(() => {});
+          await unlinkIfSafe(entry);
+          throw makeAbortError();
+        }
+        startBackgroundDownload(entry, resolved, upstream, fh, initAc);
+      } catch (err) {
+        if (isStale()) throw makeAbortError();
+        throw err;
       }
-      startBackgroundDownload(entry, resolved, upstream, fh, initAc);
     })();
 
     // 由 initJob 自身管理失败清理与 initPromise 收尾，避免调用方提前 abort 导致条目残留或未捕获拒绝

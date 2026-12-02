@@ -44,6 +44,7 @@ import {
   updatePlayButton,
   playNext,
   playPrev,
+  togglePlayPause,
   saveStateOnChange,
   bindPlaybackEvents,
 } from './playback.js';
@@ -104,17 +105,7 @@ function toggleHelp() {
 // 托盘与主进程推送的播放控制
 function setupIpcListeners() {
   window.dreamApi.onTrayPlayPause(() => {
-    if (audio.paused) {
-      if (state.songs.length === 0) return;
-      if (state.currentIndex === -1) playSong(0);
-      else {
-        updatePlayButton(true);
-        audio.play().catch(() => updatePlayButton(false));
-      }
-    } else {
-      audio.pause();
-      updatePlayButton(false);
-    }
+    togglePlayPause();
     saveStateOnChange();
   });
   window.dreamApi.onTrayNext(() => playNext(false));

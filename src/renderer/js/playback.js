@@ -271,19 +271,255 @@ function setAudioSource(url) {
 // 单调递增播放请求令牌：快速连切时旧曲目的 play() 被浏览器 AbortError 或滞后失败，绝不覆盖新曲目的播放/缓冲态
 let playRequestToken = 0;
 
+// 在线音频弱网阻塞看门狗与断点重载恢复状态：
+// 弱网丢包/黑洞阻塞下浏览器往往无错误事件，或流中断后 <audio> 进入 audio.error != null 终态，
+// 仅调 audio.play() 无法恢复；必须检测卡滞并携带递增 ?retry= 原地重载流，loadedmetadata 后无缝跳回断点。
+const STALL_WATCHDOG_INTERVAL_MS = 1500;
+const STALL_RECOVERY_THRESHOLD_MS = 10000;
+const MAX_AUTO_STALL_RECOVERIES = 2;
+const NON_RETRYABLE_STREAM_CODES = new Set([
+  'AUTH_REQUIRED',
+  'VIP_REQUIRED',
+  'GEO_BLOCKED',
+  'NOT_FOUND',
+  'PERMISSION_DENIED',
+  'INVALID_CONFIG',
+  'UNSUPPORTED',
+]);
+
+let streamRetrySeq = 0;
+let streamInterrupted = false;
+let streamResumeTimeSec = 0;
+let pendingSeekAfterReload = null;
+let autoStallRecoveryCount = 0;
+let stallWatchdogTimer = null;
+let autoRecoverTimer = null;
+let lastProgressWallMs = 0;
+let lastProgressAudioTime = -1;
+let userWantsPlaying = false;
+let lastStreamError = null; // { songUri, code, at }
+
+function isOnlineSong(song) {
+  return Boolean(
+    song &&
+    (song.source === 'plugin' ||
+      (typeof song.path === 'string' && song.path.startsWith('dream-track://')) ||
+      (typeof song.url === 'string' && song.url.startsWith('dream-media://')))
+  );
+}
+
+function buildRetryMediaUrl(baseUrl, retryId) {
+  if (typeof baseUrl !== 'string' || !baseUrl.startsWith('dream-media://')) return baseUrl;
+  try {
+    const u = new URL(baseUrl);
+    u.searchParams.set('retry', String(retryId));
+    return u.href;
+  } catch {
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}retry=${retryId}`;
+  }
+}
+
+function stopStallWatchdog() {
+  if (stallWatchdogTimer) {
+    clearInterval(stallWatchdogTimer);
+    stallWatchdogTimer = null;
+  }
+  if (autoRecoverTimer) {
+    clearTimeout(autoRecoverTimer);
+    autoRecoverTimer = null;
+  }
+}
+
+function resetStreamRecoveryState() {
+  stopStallWatchdog();
+  streamInterrupted = false;
+  streamResumeTimeSec = 0;
+  pendingSeekAfterReload = null;
+  autoStallRecoveryCount = 0;
+  lastProgressWallMs = 0;
+  lastProgressAudioTime = -1;
+  lastStreamError = null;
+}
+
+function markStreamProgress(currentSec) {
+  lastProgressWallMs = Date.now();
+  if (Number.isFinite(currentSec) && currentSec >= 0) {
+    lastProgressAudioTime = currentSec;
+    if (currentSec > 0.25) {
+      streamResumeTimeSec = currentSec;
+    }
+  }
+}
+
+function reloadCurrentOnlineStream({ resumeAt = 0, isAuto = false } = {}) {
+  const song = state.songs[state.currentIndex];
+  if (!isOnlineSong(song) || !song.url) return false;
+
+  if (autoRecoverTimer) {
+    clearTimeout(autoRecoverTimer);
+    autoRecoverTimer = null;
+  }
+
+  window.dreamApi.plugins?.registerTracks([song]);
+  const targetSec = Number.isFinite(resumeAt) && resumeAt > 0.25 ? resumeAt : 0;
+  pendingSeekAfterReload = targetSec > 0 ? targetSec : null;
+  streamResumeTimeSec = targetSec;
+  streamInterrupted = false;
+  if (!isAuto) {
+    autoStallRecoveryCount = 0;
+    lastStreamError = null;
+  }
+
+  const retryUrl = buildRetryMediaUrl(song.url, ++streamRetrySeq);
+  const hasSource = setAudioSource(retryUrl);
+  if (!hasSource) {
+    userWantsPlaying = false;
+    stopStallWatchdog();
+    setBufferingState(false);
+    updatePlayButton(false);
+    return false;
+  }
+
+  userWantsPlaying = true;
+  setBufferingState(true);
+  updatePlayButton(true);
+  lastProgressWallMs = Date.now();
+  lastProgressAudioTime = targetSec;
+  startStallWatchdog();
+  requestAudioPlay();
+  return true;
+}
+
+function startStallWatchdog() {
+  if (stallWatchdogTimer) return;
+  if (!lastProgressWallMs) {
+    lastProgressWallMs = Date.now();
+    lastProgressAudioTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  }
+  stallWatchdogTimer = setInterval(() => {
+    const song = state.songs[state.currentIndex];
+    if (!userWantsPlaying || state.isDragging || !isOnlineSong(song)) {
+      stopStallWatchdog();
+      return;
+    }
+    // 若浏览器在阻塞期间自行停在 paused/error 态，但用户意图仍在播放，也纳入看门狗检查
+    const curSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    if (!audio.paused && Math.abs(curSec - lastProgressAudioTime) > 0.05) {
+      markStreamProgress(curSec);
+      autoStallRecoveryCount = 0;
+      return;
+    }
+    const stalledMs = Date.now() - lastProgressWallMs;
+    if (stalledMs < STALL_RECOVERY_THRESHOLD_MS) return;
+
+    const checkpoint = Math.max(curSec, streamResumeTimeSec);
+    if (autoStallRecoveryCount < MAX_AUTO_STALL_RECOVERIES) {
+      autoStallRecoveryCount++;
+      reloadCurrentOnlineStream({ resumeAt: checkpoint, isAuto: true });
+      return;
+    }
+
+    // 自动重连耗尽：停止空转并保留断点，明确提示弱网，待网络恢复后用户点播放即可原地续播
+    stopStallWatchdog();
+    userWantsPlaying = false;
+    streamInterrupted = true;
+    streamResumeTimeSec = checkpoint;
+    playRequestToken++;
+    audio.pause();
+    setBufferingState(false);
+    updatePlayButton(false);
+    showSyncToast(t('plugins.err.NETWORK_ERROR'));
+  }, STALL_WATCHDOG_INTERVAL_MS);
+}
+
 function requestAudioPlay() {
   const token = ++playRequestToken;
   return audio.play().catch((err) => {
     if (err?.name === 'AbortError' || token !== playRequestToken) return;
+    const song = state.songs[state.currentIndex];
+    if (isOnlineSong(song)) {
+      streamInterrupted = true;
+      const curSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (curSec > streamResumeTimeSec) streamResumeTimeSec = curSec;
+    }
+    userWantsPlaying = false;
+    stopStallWatchdog();
     setBufferingState(false);
     updatePlayButton(false);
   });
+}
+
+/**
+ * 统一恢复/起播入口（供主播放键、空格、托盘、MediaSession、专辑墙、歌词点击与插件播控共用）：
+ * 若当前在线曲目处于报错态、断流态或无源态，自动从断点重载 dream-media:// 流，杜绝“点播放没反应、必须切歌”。
+ */
+export function resumeOrPlayCurrent({ seekToSec = null } = {}) {
+  if (state.songs.length === 0) return false;
+  if (state.currentIndex === -1) {
+    playSong(0);
+    return true;
+  }
+
+  const song = state.songs[state.currentIndex];
+  const online = isOnlineSong(song);
+  const currentSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const targetSec =
+    Number.isFinite(seekToSec) && seekToSec >= 0
+      ? seekToSec
+      : Math.max(currentSec, streamResumeTimeSec);
+
+  const needsReload =
+    online &&
+    (streamInterrupted ||
+      audio.error !== null ||
+      audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
+      audio.readyState === HTMLMediaElement.HAVE_NOTHING ||
+      !audio.getAttribute('src'));
+
+  if (needsReload) {
+    return reloadCurrentOnlineStream({ resumeAt: targetSec, isAuto: false });
+  }
+
+  if (Number.isFinite(seekToSec) && seekToSec >= 0) {
+    audio.currentTime = seekToSec;
+    streamResumeTimeSec = seekToSec;
+  }
+
+  autoStallRecoveryCount = 0;
+  userWantsPlaying = true;
+  updatePlayButton(true);
+  if (online) {
+    markStreamProgress(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+    startStallWatchdog();
+  }
+  requestAudioPlay();
+  return true;
+}
+
+export function pausePlayback() {
+  userWantsPlaying = false;
+  stopStallWatchdog();
+  playRequestToken++;
+  audio.pause();
+  setBufferingState(false);
+  updatePlayButton(false);
+}
+
+export function togglePlayPause() {
+  if (audio.paused || streamInterrupted) {
+    return resumeOrPlayCurrent();
+  }
+  pausePlayback();
+  return false;
 }
 
 export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {}) {
   if (index < 0 || index >= state.songs.length) return;
   if (cancelActiveScrub) cancelActiveScrub(false);
   playRequestToken++;
+  userWantsPlaying = false;
+  resetStreamRecoveryState();
   state.currentIndex = index;
   if (state.playMode === 2) shuffleSession.syncCurrent(state.songs, index);
   const song = state.songs[index];
@@ -316,12 +552,13 @@ export function initSongInfo(index, { preloadedCoverUrl, preloadedLyrics } = {})
 export function playSong(index, { fromShuffle = false } = {}) {
   if (index < 0 || index >= state.songs.length) return;
   if (cancelActiveScrub) cancelActiveScrub(false);
+  resetStreamRecoveryState();
   state.currentIndex = index;
   if (state.playMode === 2 && !fromShuffle) {
     shuffleSession.syncCurrent(state.songs, index);
   }
   const song = state.songs[index];
-  const isOnline = song.source === 'plugin' || song.path.startsWith('dream-track://');
+  const isOnline = isOnlineSong(song);
   if (isOnline) {
     window.dreamApi.plugins?.registerTracks([song]);
   }
@@ -337,9 +574,16 @@ export function playSong(index, { fromShuffle = false } = {}) {
         : formatTime(0);
   }
   if (hasSource) {
+    userWantsPlaying = true;
     updatePlayButton(true);
+    if (isOnline) {
+      lastProgressWallMs = Date.now();
+      lastProgressAudioTime = 0;
+      startStallWatchdog();
+    }
     requestAudioPlay();
   } else {
+    userWantsPlaying = false;
     playRequestToken++;
     updatePlayButton(false);
   }
@@ -736,19 +980,12 @@ function registerMediaSessionHandlers() {
   };
 
   on('play', () => {
-    if (audio.paused) {
-      if (state.songs.length === 0) return;
-      if (state.currentIndex === -1) playSong(0);
-      else {
-        updatePlayButton(true);
-        requestAudioPlay();
-      }
+    if (audio.paused || streamInterrupted) {
+      resumeOrPlayCurrent();
     }
   });
   on('pause', () => {
-    playRequestToken++;
-    audio.pause();
-    updatePlayButton(false);
+    pausePlayback();
   });
   on('previoustrack', () => playPrev());
   on('nexttrack', () => playNext(false));
@@ -772,6 +1009,8 @@ function registerMediaSessionHandlers() {
 export function resetToEmptyLibrary() {
   if (cancelActiveScrub) cancelActiveScrub(false);
   playRequestToken++;
+  userWantsPlaying = false;
+  resetStreamRecoveryState();
   setBufferingState(false);
   coverRequestToken++;
   clearTimeout(coverCoalesceTimer);
@@ -1088,6 +1327,15 @@ export function bindPlaybackEvents() {
   }
 
   audio.addEventListener('loadedmetadata', () => {
+    if (pendingSeekAfterReload !== null && Number.isFinite(audio.duration) && audio.duration > 0) {
+      const target = Math.min(pendingSeekAfterReload, Math.max(0, audio.duration - 0.5));
+      pendingSeekAfterReload = null;
+      if (target > 0) {
+        try {
+          audio.currentTime = target;
+        } catch {}
+      }
+    }
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       if (totalTimeEl) totalTimeEl.innerText = formatTime(audio.duration);
       if (!state.isDragging) {
@@ -1102,6 +1350,16 @@ export function bindPlaybackEvents() {
   });
 
   audio.addEventListener('timeupdate', () => {
+    if (Number.isFinite(audio.currentTime)) {
+      if (audio.currentTime > 0.25) {
+        streamResumeTimeSec = audio.currentTime;
+      }
+      if (!audio.paused && Math.abs(audio.currentTime - lastProgressAudioTime) > 0.05) {
+        markStreamProgress(audio.currentTime);
+        autoStallRecoveryCount = 0;
+        streamInterrupted = false;
+      }
+    }
     if (!state.isDragging && Number.isFinite(audio.duration) && audio.duration > 0) {
       const p = Math.min(100, Math.max(0, (audio.currentTime / audio.duration) * 100));
       updateProgressStyle(p);
@@ -1116,18 +1374,7 @@ export function bindPlaybackEvents() {
   bindProgressScrub();
 
   btnPlay.addEventListener('click', () => {
-    if (audio.paused) {
-      if (state.songs.length === 0) return;
-      if (state.currentIndex === -1) playSong(0);
-      else {
-        updatePlayButton(true);
-        requestAudioPlay();
-      }
-    } else {
-      playRequestToken++;
-      audio.pause();
-      updatePlayButton(false);
-    }
+    togglePlayPause();
   });
 
   coverContainer.addEventListener('wheel', handleVolumeWheel);
@@ -1138,32 +1385,101 @@ export function bindPlaybackEvents() {
   // 系统媒体控制：按钮回调 + 播放状态同步 + 插件播放生命周期事件派发
   registerMediaSessionHandlers();
   audio.addEventListener('play', () => {
+    userWantsPlaying = true;
     updatePlayButton(true);
     setPlaybackState(true);
     emitPluginPlaybackState();
+    const current = state.songs[state.currentIndex];
+    if (isOnlineSong(current)) {
+      markStreamProgress(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+      startStallWatchdog();
+    }
   });
   audio.addEventListener('playing', () => {
     setBufferingState(false);
     updatePlayButton(true);
+    streamInterrupted = false;
+    autoStallRecoveryCount = 0;
+    markStreamProgress(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+    const current = state.songs[state.currentIndex];
+    if (userWantsPlaying && isOnlineSong(current)) {
+      startStallWatchdog();
+    }
   });
   audio.addEventListener('canplay', () => {
     setBufferingState(false);
   });
   audio.addEventListener('waiting', () => {
-    if (!audio.paused && typeof audio.src === 'string' && audio.src.startsWith('dream-media://')) {
+    if (
+      userWantsPlaying &&
+      !audio.paused &&
+      typeof audio.src === 'string' &&
+      audio.src.startsWith('dream-media://')
+    ) {
       setBufferingState(true);
+      startStallWatchdog();
+    }
+  });
+  audio.addEventListener('stalled', () => {
+    if (
+      userWantsPlaying &&
+      !audio.paused &&
+      typeof audio.src === 'string' &&
+      audio.src.startsWith('dream-media://')
+    ) {
+      setBufferingState(true);
+      startStallWatchdog();
     }
   });
   audio.addEventListener('pause', () => {
+    // 仅在非自动重连中才清理缓冲态；用户主动暂停已由 pausePlayback 置 userWantsPlaying = false
     setBufferingState(false);
     updatePlayButton(false);
     setPlaybackState(false);
     emitPluginPlaybackState();
   });
   audio.addEventListener('error', () => {
+    const current = state.songs[state.currentIndex];
+    const online = isOnlineSong(current);
+    if (online) {
+      const curSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const checkpoint = Math.max(curSec, streamResumeTimeSec);
+      streamResumeTimeSec = checkpoint;
+
+      const recentNonRetryable =
+        lastStreamError &&
+        lastStreamError.songUri === current.path &&
+        Date.now() - lastStreamError.at < 15000 &&
+        NON_RETRYABLE_STREAM_CODES.has(lastStreamError.code);
+
+      const errCode = audio.error?.code;
+      const canAutoRecover =
+        userWantsPlaying &&
+        !recentNonRetryable &&
+        autoStallRecoveryCount < MAX_AUTO_STALL_RECOVERIES &&
+        (errCode === 2 || errCode === 3 || errCode === 4);
+
+      if (canAutoRecover) {
+        autoStallRecoveryCount++;
+        setBufferingState(true);
+        if (autoRecoverTimer) clearTimeout(autoRecoverTimer);
+        const targetUri = current.path;
+        autoRecoverTimer = setTimeout(() => {
+          autoRecoverTimer = null;
+          const nowSong = state.songs[state.currentIndex];
+          if (!userWantsPlaying || !nowSong || nowSong.path !== targetUri) return;
+          reloadCurrentOnlineStream({ resumeAt: checkpoint, isAuto: true });
+        }, 800 * autoStallRecoveryCount);
+        return;
+      }
+
+      streamInterrupted = true;
+      userWantsPlaying = false;
+      stopStallWatchdog();
+    }
+
     setBufferingState(false);
     updatePlayButton(false);
-    const current = state.songs[state.currentIndex];
     if (current && typeof current.path === 'string' && !current.path.startsWith('dream-track://')) {
       window.dreamApi.plugins?.emitTrackError({
         track: {
@@ -1182,6 +1498,7 @@ export function bindPlaybackEvents() {
     }
   });
   audio.addEventListener('seeked', () => {
+    markStreamProgress(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
     emitPluginPlaybackState();
   });
 
@@ -1222,14 +1539,24 @@ export function bindPlaybackEvents() {
   window.dreamApi.plugins?.onStreamError(({ songUri, error }) => {
     const current = state.songs[state.currentIndex];
     if (!current || current.path !== songUri) return;
-    setBufferingState(false);
     const code = error?.code || 'INTERNAL_ERROR';
-    const key = `plugins.err.${code}`;
-    const translated = t(key);
-    const text =
-      translated !== key ? translated : error?.message || t('plugins.err.INTERNAL_ERROR');
-    showSyncToast(text);
-    updatePlayButton(false);
+    lastStreamError = { songUri, code, at: Date.now() };
+    const curSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    if (curSec > streamResumeTimeSec) streamResumeTimeSec = curSec;
+    streamInterrupted = true;
+
+    const isPermanent = NON_RETRYABLE_STREAM_CODES.has(code);
+    if (isPermanent || autoStallRecoveryCount >= MAX_AUTO_STALL_RECOVERIES || !userWantsPlaying) {
+      userWantsPlaying = false;
+      stopStallWatchdog();
+      setBufferingState(false);
+      updatePlayButton(false);
+      const key = `plugins.err.${code}`;
+      const translated = t(key);
+      const text =
+        translated !== key ? translated : error?.message || t('plugins.err.INTERNAL_ERROR');
+      showSyncToast(text);
+    }
   });
 
   // 在线插件流音质规格回填（码率/采样率/位深/编码），实时同步统计面板的 Hi-Res / SQ / HQ 分级
@@ -1270,6 +1597,31 @@ export function bindPlaybackEvents() {
     if (cancelActiveScrub) cancelActiveScrub(false);
     // 完整播放计次;单曲循环模式下额外计一次循环重播(在切歌前捕获当前歌曲)
     const finished = state.songs[state.currentIndex];
+    // 弱网中途断流导致 Chromium 提前触发 ended（远未到达歌曲真实时长）时，按断流处理而非误切下一首
+    if (
+      finished &&
+      isOnlineSong(finished) &&
+      (streamInterrupted || audio.error !== null) &&
+      Number.isFinite(finished.duration) &&
+      finished.duration > 5 &&
+      Number.isFinite(audio.currentTime) &&
+      audio.currentTime < finished.duration - 3
+    ) {
+      const checkpoint = Math.max(audio.currentTime, streamResumeTimeSec);
+      streamResumeTimeSec = checkpoint;
+      streamInterrupted = true;
+      if (userWantsPlaying && autoStallRecoveryCount < MAX_AUTO_STALL_RECOVERIES) {
+        autoStallRecoveryCount++;
+        reloadCurrentOnlineStream({ resumeAt: checkpoint, isAuto: true });
+      } else {
+        userWantsPlaying = false;
+        stopStallWatchdog();
+        setBufferingState(false);
+        updatePlayButton(false);
+      }
+      return;
+    }
+    stopStallWatchdog();
     if (finished && Date.now() - lastSeekAt > 1000) {
       const playMeta = buildRecordPlayMeta(finished);
       const recordTasks = [

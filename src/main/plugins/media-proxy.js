@@ -12,6 +12,8 @@ import {
   createMediaCacheManager,
   normalizeAudioContentType,
   parseByteRange,
+  PASSTHROUGH_IDLE_TIMEOUT_MS,
+  wrapStreamWithIdleTimeout,
 } from './media-cache.js';
 import {
   emitLifecycleTrackError,
@@ -47,6 +49,10 @@ const mediaCache = createMediaCacheManager({
   resolveStream: resolvePluginStream,
   resolveFallbackStream: resolveFallbackPluginStream,
   invalidateStream: invalidatePluginStream,
+  onActiveStreamFailed: (songUri, err) => {
+    notifyRendererStreamError(songUri, err);
+    emitLifecycleTrackError(songUri, err);
+  },
 });
 
 registerMediaCacheHooks({
@@ -78,10 +84,16 @@ export function registerPluginMediaProtocol() {
     if (!parsed) {
       return new Response('Invalid media URL', { status: 400, headers: CORS_HEADERS });
     }
+    let retryToken = null;
     try {
-      const rawQuality = new URL(request.url).searchParams.get('q');
+      const parsedUrlObj = new URL(request.url);
+      const rawQuality = parsedUrlObj.searchParams.get('q');
       if (rawQuality && !AUDIO_QUALITIES.includes(rawQuality)) {
         return new Response('Invalid audio quality', { status: 400, headers: CORS_HEADERS });
+      }
+      const rawRetry = parsedUrlObj.searchParams.get('retry');
+      if (rawRetry && rawRetry.length <= 32) {
+        retryToken = rawRetry;
       }
     } catch {}
 
@@ -99,6 +111,7 @@ export function registerPluginMediaProtocol() {
         method,
         rangeHeader,
         signal: request.signal,
+        retryToken,
       });
 
       if (acquired.mode === 'passthrough') {
@@ -124,7 +137,20 @@ export function registerPluginMediaProtocol() {
           } catch {}
         }
 
-        return new Response(method === 'HEAD' ? null : upstream.body, {
+        const guardedBody =
+          method === 'HEAD'
+            ? null
+            : wrapStreamWithIdleTimeout(upstream.body, PASSTHROUGH_IDLE_TIMEOUT_MS, {
+                signal: request.signal,
+                onTimeout: () => {
+                  const err = new Error('Upstream audio stream stalled');
+                  err.code = 'TIMEOUT';
+                  notifyRendererStreamError(songUri, err);
+                  emitLifecycleTrackError(songUri, err);
+                },
+              });
+
+        return new Response(guardedBody, {
           status: upstream.status,
           headers: outHeaders,
         });
@@ -164,7 +190,7 @@ export function registerPluginMediaProtocol() {
         }
       );
     } catch (err) {
-      if (request.signal?.aborted) {
+      if (request.signal?.aborted || err?.name === 'AbortError') {
         return new Response(null, { status: 499, headers: CORS_HEADERS });
       }
       notifyRendererStreamError(songUri, err);
