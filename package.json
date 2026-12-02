@@ -8,6 +8,7 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron . --profile-startup",
+    "test": "node --test packages/dreamisle-plugin-sdk/test/*.test.js packages/electron-taskbar-widget/test/*.test.js packages/lyrics-without-credits/test/*.test.js packages/universal-lyric-parser/test/*.test.js",
     "format": "prettier --write src/",
     "sync:submodules": "git submodule update --remote",
     "build:win": "electron-builder --win",
@@ -20,6 +21,7 @@
       "!img{,/**/*}",
       "!.github{,/**/*}",
       "!README.md",
+      "!README{,/**/*}",
       "!.editorconfig",
       "!.prettierrc",
       "!.prettierignore",
