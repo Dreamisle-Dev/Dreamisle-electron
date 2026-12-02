@@ -2,6 +2,7 @@
 // 普通数据落盘 userData/plugin-data/<pluginId>/storage.json；
 // 敏感凭据（Cookie / Token）落盘 secrets.enc.json，Windows 走 DPAPI、macOS 走 Keychain。
 import { app, safeStorage } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PluginError, isValidPluginId } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
@@ -13,6 +14,29 @@ const MAX_SECRET_LEN = 32 * 1024;
 const MAX_PLUGIN_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_PLUGIN_FILES_TOTAL_BYTES = 50 * 1024 * 1024;
 const MAX_PLUGIN_FILES_COUNT = 200;
+const CONFIG_SECRET_PREFIX = '__cfg__:';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WIN_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function isForbiddenKey(key) {
+  return FORBIDDEN_KEYS.has(key);
+}
+
+function toNullProtoObject(raw) {
+  const out = Object.create(null);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (!FORBIDDEN_KEYS.has(k)) {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function isEscapingRel(rel) {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
 
 function getPluginDataRoot() {
   return path.join(app.getPath('userData'), 'plugin-data');
@@ -86,15 +110,20 @@ async function writeJsonAtomic(filePath, obj, { mode } = {}) {
     recursive: true,
     ...(dirMode ? { mode: dirMode } : {}),
   });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(obj, null, 2), {
-    encoding: 'utf8',
-    ...(mode ? { mode } : {}),
-  });
-  if (mode && process.platform !== 'win32') {
-    await fs.chmod(tempPath, mode).catch(() => {});
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await fs.writeFile(tempPath, JSON.stringify(obj, null, 2), {
+      encoding: 'utf8',
+      ...(mode ? { mode } : {}),
+    });
+    if (mode && process.platform !== 'win32') {
+      await fs.chmod(tempPath, mode).catch(() => {});
+    }
+    await fs.rename(tempPath, filePath);
+  } catch (err) {
+    await fs.unlink(tempPath).catch(() => {});
+    throw err;
   }
-  await fs.rename(tempPath, filePath);
 }
 
 export function createPluginStorage(pluginId) {
@@ -104,9 +133,18 @@ export function createPluginStorage(pluginId) {
   const filesRoot = path.join(dir, 'files');
 
   let kvCache = null;
+  let kvLoadPromise = null;
   let kvWriteChain = Promise.resolve();
   let secretsCache = null;
+  let secretsLoadPromise = null;
   let secretsWriteChain = Promise.resolve();
+  let fileMutationChain = Promise.resolve();
+
+  function runFileMutation(fn) {
+    const p = fileMutationChain.then(fn);
+    fileMutationChain = p.catch(() => {});
+    return p;
+  }
 
   function assertSafeRelPath(rawRel, { allowEmpty = false } = {}) {
     if (typeof rawRel !== 'string') {
@@ -122,8 +160,14 @@ export function createPluginStorage(pluginId) {
     }
     const segments = normalized.split('/');
     for (const seg of segments) {
-      if (!seg || seg === '.' || seg === '..') {
-        throw new PluginError('PERMISSION_DENIED', 'Path traversal is not allowed');
+      if (
+        !seg ||
+        seg === '.' ||
+        seg === '..' ||
+        /[ .]$/.test(seg) ||
+        WIN_RESERVED_NAME_RE.test(seg)
+      ) {
+        throw new PluginError('PERMISSION_DENIED', 'Unsafe plugin file path');
       }
     }
     return segments.join('/');
@@ -140,7 +184,7 @@ export function createPluginStorage(pluginId) {
     }
     const target = safeRel ? path.resolve(realRoot, safeRel) : realRoot;
     const relFromRoot = path.relative(realRoot, target);
-    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    if (isEscapingRel(relFromRoot)) {
       throw new PluginError('PERMISSION_DENIED', 'Resolved path escapes plugin files directory');
     }
     // 校验已存在的最近祖先目录，防止符号链接越狱
@@ -149,7 +193,7 @@ export function createPluginStorage(pluginId) {
       try {
         const realProbe = await fs.realpath(probe);
         const check = path.relative(realRoot, realProbe);
-        if (check.startsWith('..') || path.isAbsolute(check)) {
+        if (isEscapingRel(check)) {
           throw new PluginError('PERMISSION_DENIED', 'Symlink escapes plugin files directory');
         }
         break;
@@ -192,126 +236,258 @@ export function createPluginStorage(pluginId) {
   }
 
   async function ensureKv() {
-    if (!kvCache) kvCache = await readJsonSafe(storageFile, {});
-    return kvCache;
+    if (kvCache) return kvCache;
+    if (!kvLoadPromise) {
+      kvLoadPromise = readJsonSafe(storageFile, null)
+        .then((raw) => {
+          if (!kvCache) kvCache = toNullProtoObject(raw);
+          return kvCache;
+        })
+        .finally(() => {
+          kvLoadPromise = null;
+        });
+    }
+    return kvLoadPromise;
   }
 
   async function persistKv() {
-    const snapshot = { ...(kvCache || {}) };
+    const snapshot = Object.assign(Object.create(null), kvCache || {});
     const serialized = JSON.stringify(snapshot);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) {
       throw new Error('Plugin storage size limit exceeded (2MB)');
     }
-    kvWriteChain = kvWriteChain.then(() => writeJsonAtomic(storageFile, snapshot)).catch(() => {});
-    return kvWriteChain;
+    const p = kvWriteChain.then(() => writeJsonAtomic(storageFile, snapshot));
+    kvWriteChain = p.catch(() => {});
+    return p;
   }
 
   async function ensureSecrets() {
-    if (!secretsCache) secretsCache = await readJsonSafe(secretsFile, {});
-    return secretsCache;
+    if (secretsCache) return secretsCache;
+    if (!secretsLoadPromise) {
+      secretsLoadPromise = readJsonSafe(secretsFile, null)
+        .then((raw) => {
+          if (!secretsCache) secretsCache = toNullProtoObject(raw);
+          return secretsCache;
+        })
+        .finally(() => {
+          secretsLoadPromise = null;
+        });
+    }
+    return secretsLoadPromise;
   }
 
   async function persistSecrets() {
-    const snapshot = { ...(secretsCache || {}) };
-    secretsWriteChain = secretsWriteChain
-      .then(() => writeJsonAtomic(secretsFile, snapshot, { mode: 0o600 }))
-      .catch(() => {});
-    return secretsWriteChain;
+    const snapshot = Object.assign(Object.create(null), secretsCache || {});
+    const p = secretsWriteChain.then(() => writeJsonAtomic(secretsFile, snapshot, { mode: 0o600 }));
+    secretsWriteChain = p.catch(() => {});
+    return p;
+  }
+
+  async function readSecretEntry(map, internalKey) {
+    if (!Object.hasOwn(map, internalKey)) return null;
+    const entry = map[internalKey];
+    if (!entry || typeof entry !== 'object') return null;
+    try {
+      if (entry.enc === true) {
+        if (!(await isSafeStorageAvailable())) return null;
+        const { result, shouldReEncrypt } = await decryptSecretValue(
+          Buffer.from(entry.data, 'base64')
+        );
+        if (typeof result === 'string' && shouldReEncrypt) {
+          try {
+            const rotated = await encryptSecretValue(result);
+            map[internalKey] = { enc: true, data: rotated.toString('base64') };
+            void persistSecrets().catch(() => {});
+          } catch {}
+        }
+        return result;
+      }
+      if (typeof entry.data === 'string') {
+        if (await isSafeStorageAvailable()) {
+          try {
+            const encrypted = await encryptSecretValue(entry.data);
+            map[internalKey] = { enc: true, data: encrypted.toString('base64') };
+            void persistSecrets().catch(() => {});
+          } catch {}
+        }
+        return entry.data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function writeSecretEntry(map, internalKey, value) {
+    const prevHad = Object.hasOwn(map, internalKey);
+    const prevVal = prevHad ? map[internalKey] : undefined;
+    if (await isSafeStorageAvailable()) {
+      const encrypted = await encryptSecretValue(value);
+      map[internalKey] = {
+        enc: true,
+        data: encrypted.toString('base64'),
+      };
+    } else {
+      if (!warnedPlaintextFallback) {
+        warnedPlaintextFallback = true;
+        console.warn(
+          '[Dreamisle][plugins] OS safeStorage encryption is unavailable; ' +
+            'plugin secrets are stored with mode 0600 without OS encryption. ' +
+            'On Linux, please install and unlock gnome-keyring or kwallet.'
+        );
+      }
+      map[internalKey] = { enc: false, data: value };
+    }
+    try {
+      await persistSecrets();
+    } catch (err) {
+      if (prevHad) map[internalKey] = prevVal;
+      else delete map[internalKey];
+      throw err;
+    }
+  }
+
+  async function removeSecretEntry(map, internalKey) {
+    if (!Object.hasOwn(map, internalKey)) return;
+    const prevVal = map[internalKey];
+    delete map[internalKey];
+    try {
+      await persistSecrets();
+    } catch (err) {
+      map[internalKey] = prevVal;
+      throw err;
+    }
   }
 
   return {
     async get(key) {
-      if (typeof key !== 'string' || !key || key.length > 256) return undefined;
+      if (typeof key !== 'string' || !key || key.length > 256 || isForbiddenKey(key)) {
+        return undefined;
+      }
       const kv = await ensureKv();
       return Object.hasOwn(kv, key) ? kv[key] : undefined;
     },
     async set(key, value) {
-      if (typeof key !== 'string' || !key || key.length > 256) {
+      if (typeof key !== 'string' || !key || key.length > 256 || isForbiddenKey(key)) {
         throw new Error('Invalid storage key');
       }
       const kv = await ensureKv();
-      if (!Object.hasOwn(kv, key) && Object.keys(kv).length >= MAX_STORAGE_KEYS) {
+      const hadKey = Object.hasOwn(kv, key);
+      if (!hadKey && Object.keys(kv).length >= MAX_STORAGE_KEYS) {
         throw new Error('Plugin storage key limit exceeded');
       }
+      const candidate = Object.assign(Object.create(null), kv);
+      candidate[key] = value;
+      const serialized = JSON.stringify(candidate);
+      if (serialized === undefined) {
+        throw new Error('Storage value is not JSON-serializable');
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) {
+        throw new Error('Plugin storage size limit exceeded (2MB)');
+      }
+      const prevValue = hadKey ? kv[key] : undefined;
       kv[key] = value;
-      await persistKv();
+      try {
+        await persistKv();
+      } catch (err) {
+        if (hadKey) kv[key] = prevValue;
+        else delete kv[key];
+        throw err;
+      }
     },
     async delete(key) {
-      if (typeof key !== 'string' || !key) return;
+      if (typeof key !== 'string' || !key || isForbiddenKey(key)) return;
       const kv = await ensureKv();
       if (Object.hasOwn(kv, key)) {
+        const prevValue = kv[key];
         delete kv[key];
-        await persistKv();
+        try {
+          await persistKv();
+        } catch (err) {
+          kv[key] = prevValue;
+          throw err;
+        }
       }
     },
     async clear() {
-      kvCache = {};
-      await persistKv();
+      if (kvLoadPromise) await kvLoadPromise;
+      const prev = kvCache;
+      kvCache = Object.create(null);
+      try {
+        await persistKv();
+      } catch (err) {
+        kvCache = prev;
+        throw err;
+      }
     },
 
     async getSecret(key) {
-      if (typeof key !== 'string' || !key || key.length > 128) return null;
-      const map = await ensureSecrets();
-      if (!Object.hasOwn(map, key)) return null;
-      const entry = map[key];
-      if (!entry || typeof entry !== 'object') return null;
-      try {
-        if (entry.enc === true) {
-          if (!(await isSafeStorageAvailable())) return null;
-          const { result, shouldReEncrypt } = await decryptSecretValue(
-            Buffer.from(entry.data, 'base64')
-          );
-          if (typeof result === 'string' && shouldReEncrypt) {
-            try {
-              const rotated = await encryptSecretValue(result);
-              map[key] = { enc: true, data: rotated.toString('base64') };
-              void persistSecrets();
-            } catch {}
-          }
-          return result;
-        }
-        return typeof entry.data === 'string' ? entry.data : null;
-      } catch {
-        return null;
+      if (typeof key !== 'string' || !key || key.length > 128 || isForbiddenKey(key)) return null;
+      if (key.startsWith(CONFIG_SECRET_PREFIX)) {
+        throw new PluginError('PERMISSION_DENIED', 'Access to host config secrets is denied');
       }
+      const map = await ensureSecrets();
+      return readSecretEntry(map, key);
     },
     async setSecret(key, value) {
-      if (typeof key !== 'string' || !key || key.length > 128) {
+      if (typeof key !== 'string' || !key || key.length > 128 || isForbiddenKey(key)) {
         throw new Error('Invalid secret key');
+      }
+      if (key.startsWith(CONFIG_SECRET_PREFIX)) {
+        throw new PluginError('PERMISSION_DENIED', 'Access to host config secrets is denied');
       }
       if (typeof value !== 'string' || value.length > MAX_SECRET_LEN) {
         throw new Error('Invalid secret value');
       }
       const map = await ensureSecrets();
-      if (!Object.hasOwn(map, key) && Object.keys(map).length >= MAX_SECRET_KEYS) {
+      const pluginSecretCount = Object.keys(map).filter(
+        (k) => !k.startsWith(CONFIG_SECRET_PREFIX)
+      ).length;
+      if (!Object.hasOwn(map, key) && pluginSecretCount >= MAX_SECRET_KEYS) {
         throw new Error('Plugin secret key limit exceeded');
       }
-      if (await isSafeStorageAvailable()) {
-        const encrypted = await encryptSecretValue(value);
-        map[key] = {
-          enc: true,
-          data: encrypted.toString('base64'),
-        };
-      } else {
-        if (!warnedPlaintextFallback) {
-          warnedPlaintextFallback = true;
-          console.warn(
-            '[Dreamisle][plugins] OS safeStorage encryption is unavailable; ' +
-              'plugin secrets are stored with mode 0600 without OS encryption. ' +
-              'On Linux, please install and unlock gnome-keyring or kwallet.'
-          );
-        }
-        map[key] = { enc: false, data: value };
-      }
-      await persistSecrets();
+      await writeSecretEntry(map, key, value);
     },
     async deleteSecret(key) {
-      if (typeof key !== 'string' || !key) return;
-      const map = await ensureSecrets();
-      if (Object.hasOwn(map, key)) {
-        delete map[key];
-        await persistSecrets();
+      if (typeof key !== 'string' || !key || isForbiddenKey(key)) return;
+      if (key.startsWith(CONFIG_SECRET_PREFIX)) {
+        throw new PluginError('PERMISSION_DENIED', 'Access to host config secrets is denied');
       }
+      const map = await ensureSecrets();
+      await removeSecretEntry(map, key);
+    },
+
+    async getConfigSecret(fieldKey) {
+      if (
+        typeof fieldKey !== 'string' ||
+        !fieldKey ||
+        fieldKey.length > 120 ||
+        isForbiddenKey(fieldKey)
+      ) {
+        return null;
+      }
+      const map = await ensureSecrets();
+      return readSecretEntry(map, `${CONFIG_SECRET_PREFIX}${fieldKey}`);
+    },
+    async setConfigSecret(fieldKey, value) {
+      if (
+        typeof fieldKey !== 'string' ||
+        !fieldKey ||
+        fieldKey.length > 120 ||
+        isForbiddenKey(fieldKey)
+      ) {
+        throw new Error('Invalid config secret key');
+      }
+      if (typeof value !== 'string' || value.length > MAX_SECRET_LEN) {
+        throw new Error('Invalid config secret value');
+      }
+      const map = await ensureSecrets();
+      await writeSecretEntry(map, `${CONFIG_SECRET_PREFIX}${fieldKey}`, value);
+    },
+    async deleteConfigSecret(fieldKey) {
+      if (typeof fieldKey !== 'string' || !fieldKey || isForbiddenKey(fieldKey)) return;
+      const map = await ensureSecrets();
+      await removeSecretEntry(map, `${CONFIG_SECRET_PREFIX}${fieldKey}`);
     },
 
     async readFileText(relPath) {
@@ -356,37 +532,53 @@ export function createPluginStorage(pluginId) {
       if (buf.byteLength > MAX_PLUGIN_FILE_BYTES) {
         throw new PluginError('INTERNAL_ERROR', 'Plugin file exceeds 10MB limit');
       }
-      const { realRoot, target } = await resolveJailedPath(relPath, { ensureRoot: true });
-      let existingSize = 0;
-      let exists = false;
-      try {
-        const st = await fs.stat(target);
-        if (st.isFile()) {
-          exists = true;
-          existingSize = st.size;
+      return runFileMutation(async () => {
+        const { realRoot, target } = await resolveJailedPath(relPath, { ensureRoot: true });
+        let existingSize = 0;
+        let exists = false;
+        try {
+          const st = await fs.stat(target);
+          if (st.isFile()) {
+            exists = true;
+            existingSize = st.size;
+          } else if (st.isDirectory()) {
+            throw new PluginError('INVALID_CONFIG', 'Target path is a directory');
+          }
+        } catch (err) {
+          if (err instanceof PluginError) throw err;
         }
-      } catch {}
-      const usage = await measureFilesUsage(realRoot);
-      if (!exists && usage.totalCount >= MAX_PLUGIN_FILES_COUNT) {
-        throw new PluginError('INTERNAL_ERROR', 'Plugin file count limit exceeded (200)');
-      }
-      if (usage.totalBytes - existingSize + buf.byteLength > MAX_PLUGIN_FILES_TOTAL_BYTES) {
-        throw new PluginError('INTERNAL_ERROR', 'Plugin files quota exceeded (50MB)');
-      }
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-      await fs.writeFile(tmp, buf);
-      await fs.rename(tmp, target);
+        const usage = await measureFilesUsage(realRoot);
+        if (!exists && usage.totalCount >= MAX_PLUGIN_FILES_COUNT) {
+          throw new PluginError('INTERNAL_ERROR', 'Plugin file count limit exceeded (200)');
+        }
+        if (usage.totalBytes - existingSize + buf.byteLength > MAX_PLUGIN_FILES_TOTAL_BYTES) {
+          throw new PluginError('INTERNAL_ERROR', 'Plugin files quota exceeded (50MB)');
+        }
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        const tmp = path.join(
+          dir,
+          `.file-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.tmp`
+        );
+        try {
+          await fs.writeFile(tmp, buf);
+          await fs.rename(tmp, target);
+        } catch (err) {
+          await fs.unlink(tmp).catch(() => {});
+          throw err;
+        }
+      });
     },
     async deleteFile(relPath) {
-      const { target } = await resolveJailedPath(relPath);
-      try {
-        await fs.unlink(target);
-        return true;
-      } catch (err) {
-        if (err?.code === 'ENOENT') return false;
-        throw err;
-      }
+      return runFileMutation(async () => {
+        const { target } = await resolveJailedPath(relPath);
+        try {
+          await fs.unlink(target);
+          return true;
+        } catch (err) {
+          if (err?.code === 'ENOENT') return false;
+          throw err;
+        }
+      });
     },
     async listFiles(relDir = '') {
       const { realRoot, target } = await resolveJailedPath(relDir || '', { allowEmpty: true });

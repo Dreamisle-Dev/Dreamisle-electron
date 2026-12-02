@@ -2,7 +2,10 @@
 // 零子进程命令注入风险，并严格防 Zip-Slip 路径穿越、超大归档与解压炸弹。
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+
+const inflateRawAsync = promisify(zlib.inflateRaw);
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -11,6 +14,7 @@ const LOCAL_SIG = 0x04034b50;
 const MAX_FILES = 500;
 const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024; // 50 MB 归档体积上限（读入内存前校验）
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024; // 50 MB 实际解压总字节上限
+const WIN_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 function findEndOfCentralDirectory(buf) {
   const minOffset = Math.max(0, buf.length - 65557);
@@ -33,13 +37,30 @@ function resolveSafeTarget(destRoot, rawEntryName) {
   ) {
     throw new Error(`Unsafe zip entry path: ${rawEntryName}`);
   }
+  const isDir = normalized.endsWith('/');
+  const trimmed = normalized.replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error(`Unsafe zip entry path: ${rawEntryName}`);
+  }
+  const segments = trimmed.split('/');
+  for (const seg of segments) {
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      /[ .]$/.test(seg) ||
+      WIN_RESERVED_NAME_RE.test(seg)
+    ) {
+      throw new Error(`Unsafe zip entry path: ${rawEntryName}`);
+    }
+  }
   const destAbs = path.resolve(destRoot);
-  const fullAbs = path.resolve(destAbs, normalized);
+  const fullAbs = path.resolve(destAbs, trimmed);
   const rel = path.relative(destAbs, fullAbs);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Zip-Slip path traversal blocked: ${rawEntryName}`);
   }
-  return { fullAbs, isDir: normalized.endsWith('/') };
+  return { fullAbs, isDir };
 }
 
 export async function extractZipArchive(zipFilePath, destDir) {
@@ -78,12 +99,15 @@ export async function extractZipArchive(zipFilePath, destDir) {
       throw new Error('Corrupt ZIP Central Directory header');
     }
 
+    const flags = buf.readUInt16LE(cursor + 8);
     const compression = buf.readUInt16LE(cursor + 10);
+    const expectedCrc32 = buf.readUInt32LE(cursor + 16);
     const compressedSize = buf.readUInt32LE(cursor + 20);
     const uncompressedSize = buf.readUInt32LE(cursor + 24);
     const nameLen = buf.readUInt16LE(cursor + 28);
     const extraLen = buf.readUInt16LE(cursor + 30);
     const commentLen = buf.readUInt16LE(cursor + 32);
+    const extAttr = buf.readUInt32LE(cursor + 38);
     const localHeaderOffset = buf.readUInt32LE(cursor + 42);
 
     if (cursor + 46 + nameLen + extraLen + commentLen > buf.length) {
@@ -92,6 +116,14 @@ export async function extractZipArchive(zipFilePath, destDir) {
 
     const entryName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
     cursor += 46 + nameLen + extraLen + commentLen;
+
+    // 拒绝加密条目与 Unix 符号链接条目
+    if ((flags & 0x01) !== 0) {
+      throw new Error(`Encrypted ZIP entry is not supported: ${entryName}`);
+    }
+    if (((extAttr >>> 16) & 0o170000) === 0o120000) {
+      throw new Error(`ZIP symlink entry is not allowed: ${entryName}`);
+    }
 
     // 拒绝 ZIP64 哨兵值与超过声明上限的归档
     if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
@@ -111,6 +143,10 @@ export async function extractZipArchive(zipFilePath, destDir) {
     if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== LOCAL_SIG) {
       throw new Error(`Corrupt local file header for ${entryName}`);
     }
+    const localFlags = buf.readUInt16LE(localHeaderOffset + 6);
+    if ((localFlags & 0x01) !== 0) {
+      throw new Error(`Encrypted ZIP entry is not supported: ${entryName}`);
+    }
     const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
@@ -120,7 +156,7 @@ export async function extractZipArchive(zipFilePath, destDir) {
     }
 
     const remainingQuota = MAX_TOTAL_BYTES - actualTotal;
-    if (remainingQuota < 0) {
+    if (remainingQuota < 0 || uncompressedSize > remainingQuota) {
       throw new Error('ZIP archive exceeds maximum allowed uncompressed size (50MB)');
     }
 
@@ -136,7 +172,11 @@ export async function extractZipArchive(zipFilePath, destDir) {
       content = compressed;
     } else if (compression === 8) {
       try {
-        content = zlib.inflateRawSync(compressed, { maxOutputLength: remainingQuota });
+        // Node zlib maxOutputLength 要求 >= 1；对于 0 字节 deflated 条目（或 remainingQuota === 0）
+        // 使用至少 1 字节上限，并紧接着校验 content.length === uncompressedSize
+        content = await inflateRawAsync(compressed, {
+          maxOutputLength: Math.max(1, remainingQuota),
+        });
       } catch (err) {
         if (err?.code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength/i.test(String(err?.message))) {
           throw new Error('ZIP archive exceeds maximum allowed uncompressed size (50MB)');
@@ -151,6 +191,15 @@ export async function extractZipArchive(zipFilePath, destDir) {
       }
     } else {
       throw new Error(`Unsupported ZIP compression method ${compression} for ${entryName}`);
+    }
+
+    if (typeof zlib.crc32 === 'function') {
+      const actualCrc32 = zlib.crc32(content) >>> 0;
+      if (actualCrc32 !== expectedCrc32) {
+        throw new Error(
+          `ZIP CRC-32 mismatch for ${entryName} (expected ${expectedCrc32.toString(16)}, actual ${actualCrc32.toString(16)})`
+        );
+      }
     }
 
     actualTotal += content.length;

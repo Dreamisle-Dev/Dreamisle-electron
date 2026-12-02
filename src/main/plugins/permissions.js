@@ -9,9 +9,11 @@ function normalizeHostname(rawHostname) {
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/g, '');
-  // 去除 IPv6 zone identifier（如 fe80::1%eth0 或 URL 编码的 %25eth0）
-  const zoneIdx = host.indexOf('%');
-  if (zoneIdx !== -1) host = host.slice(0, zoneIdx);
+  // 仅对 IPv6 字面量去除 zone identifier（如 fe80::1%eth0 或 URL 编码的 %25eth0）
+  if (host.includes(':')) {
+    const zoneIdx = host.indexOf('%');
+    if (zoneIdx !== -1) host = host.slice(0, zoneIdx);
+  }
   // 去除 FQDN 尾随点（如 localhost. / foo.localhost.）
   host = host.replace(/\.+$/, '');
   return host;
@@ -114,13 +116,24 @@ export function isPrivateIpv6(rawIp) {
   }
   // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
   if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true;
+  // Discard-Only 100::/64 (RFC 6666)
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
   // 6to4 2002::/16：内嵌 IPv4 在 h[1], h[2]
   if (h[0] === 0x2002) {
     return isPrivateIpv4(hextetsToIpv4(h[1], h[2]));
   }
-  // Teredo 2001:0000::/32：反码客户端 IPv4 在 h[6], h[7]
+  // Teredo 2001:0000::/32：服务器 IPv4 在 h[2], h[3]，反码客户端 IPv4 在 h[6], h[7]
   if (h[0] === 0x2001 && h[1] === 0x0000) {
-    return isPrivateIpv4(hextetsToIpv4(h[6] ^ 0xffff, h[7] ^ 0xffff));
+    return (
+      isPrivateIpv4(hextetsToIpv4(h[2], h[3])) ||
+      isPrivateIpv4(hextetsToIpv4(h[6] ^ 0xffff, h[7] ^ 0xffff))
+    );
+  }
+  // Benchmarking 2001:2::/48 (RFC 5180)
+  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0) return true;
+  // ORCHID 2001:10::/28 (RFC 4843) & ORCHIDv2 2001:20::/28 (RFC 7343)
+  if (h[0] === 0x2001 && ((h[1] & 0xfff0) === 0x0010 || (h[1] & 0xfff0) === 0x0020)) {
+    return true;
   }
 
   // Unique Local fc00::/7
@@ -195,14 +208,18 @@ export function assertUrlAllowed(urlString, permissions = {}) {
 
   const allowLocal = permissions?.allowLocalNetwork === true;
   const allowInsecureHttp = permissions?.allowInsecureHttp === true;
-  if (parsed.protocol === 'http:' && !allowInsecureHttp && !allowLocal) {
+  const isLocalHost = isLocalOrPrivateHost(parsed.hostname);
+
+  if (parsed.protocol === 'http:' && !allowInsecureHttp && !(allowLocal && isLocalHost)) {
     throw new PluginError(
       'PERMISSION_DENIED',
-      `Plaintext HTTP URL "${parsed.origin}" requires allowInsecureHttp or allowLocalNetwork permission`
+      isLocalHost
+        ? `Plaintext HTTP URL "${parsed.origin}" requires allowLocalNetwork or allowInsecureHttp permission`
+        : `Plaintext HTTP URL "${parsed.origin}" on public host requires allowInsecureHttp permission`
     );
   }
 
-  if (!allowLocal && isLocalOrPrivateHost(parsed.hostname)) {
+  if (!allowLocal && isLocalHost) {
     throw new PluginError(
       'PERMISSION_DENIED',
       `Access to local/private host "${parsed.hostname}" requires allowLocalNetwork permission`

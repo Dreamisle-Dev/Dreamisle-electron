@@ -47,8 +47,9 @@ import { createPluginStorage } from './storage.js';
 import {
   getPluginsRootDir,
   installPluginFromFolder,
-  installPluginFromZip,
+  readValidatedPluginDir,
   scanInstalledPlugins,
+  stagePluginFromZip,
   uninstallPluginFiles,
 } from './installer.js';
 import { PluginProcess } from './plugin-process.js';
@@ -60,6 +61,7 @@ const STREAM_REFRESH_MARGIN_MS = 60 * 1000;
 const MAX_COVER_DOWNLOAD_BYTES = 15 * 1024 * 1024;
 const COVER_DOWNLOAD_TIMEOUT_MS = 10000;
 const MAX_COVER_DOWNLOAD_CONCURRENCY = 6;
+const MAX_LYRICS_CACHE_FILES = 500;
 
 const installedPlugins = new Map(); // id -> scanned entry
 const pluginProcesses = new Map(); // id -> PluginProcess (1 utilityProcess per enabled plugin)
@@ -127,6 +129,7 @@ let initPluginsPromise = null;
 let scannedOnce = false;
 let scanPluginsPromise = null;
 let lyricsCacheDirPromise = null;
+let lyricsCachePruneInFlight = false;
 
 function getLyricsCacheDir() {
   if (!lyricsCacheDirPromise) {
@@ -137,6 +140,50 @@ function getLyricsCacheDir() {
       .catch(() => null);
   }
   return lyricsCacheDirPromise;
+}
+
+async function writeLyricsCacheAtomic(cacheDir, cacheFile, payload) {
+  const tmpFile = path.join(
+    cacheDir,
+    `.lrc-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+  try {
+    await fs.writeFile(tmpFile, JSON.stringify(payload), 'utf8');
+    await fs.rename(tmpFile, cacheFile);
+  } catch {
+    await fs.unlink(tmpFile).catch(() => {});
+    return;
+  }
+  if (!lyricsCachePruneInFlight) {
+    lyricsCachePruneInFlight = true;
+    void pruneLyricsCacheDir(cacheDir).finally(() => {
+      lyricsCachePruneInFlight = false;
+    });
+  }
+}
+
+async function pruneLyricsCacheDir(cacheDir) {
+  try {
+    const names = (await fs.readdir(cacheDir)).filter((n) => n.endsWith('.json'));
+    if (names.length <= MAX_LYRICS_CACHE_FILES) return;
+    const stats = await Promise.all(
+      names.map(async (name) => {
+        const full = path.join(cacheDir, name);
+        try {
+          const st = await fs.stat(full);
+          return { full, mtimeMs: st.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+    );
+    const valid = stats.filter(Boolean).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const removeCount = valid.length - MAX_LYRICS_CACHE_FILES;
+    if (removeCount <= 0) return;
+    await Promise.allSettled(
+      valid.slice(0, removeCount).map((item) => fs.unlink(item.full).catch(() => {}))
+    );
+  } catch {}
 }
 
 function getStorageFor(pluginId) {
@@ -183,11 +230,18 @@ function getOrCreateContribBucket(pluginId) {
 
 function seedStaticContributions(pluginId, manifest) {
   const staticContrib = manifest?.contributions;
+  const caps = Array.isArray(manifest?.capabilities) ? manifest.capabilities : [];
+  const hasUiPerm = manifest?.permissions?.ui === true;
+  const allowUiExt = hasUiPerm && caps.includes('ui-extension');
+  const allowEqPresets = hasUiPerm && caps.includes('audio-presets');
   const bucket = {
-    contextMenu: Array.isArray(staticContrib?.contextMenu) ? [...staticContrib.contextMenu] : [],
+    contextMenu:
+      allowUiExt && Array.isArray(staticContrib?.contextMenu) ? [...staticContrib.contextMenu] : [],
     drawerSections: [],
-    commands: Array.isArray(staticContrib?.commands) ? [...staticContrib.commands] : [],
-    eqPresets: Array.isArray(staticContrib?.eqPresets) ? [...staticContrib.eqPresets] : [],
+    commands:
+      allowUiExt && Array.isArray(staticContrib?.commands) ? [...staticContrib.commands] : [],
+    eqPresets:
+      allowEqPresets && Array.isArray(staticContrib?.eqPresets) ? [...staticContrib.eqPresets] : [],
   };
   pluginContributions.set(pluginId, bucket);
 }
@@ -321,6 +375,30 @@ function toHostPlaylist(pl) {
   };
 }
 
+function formatDreamisleSongFromValidatedTrack(pluginId, track) {
+  const uri = formatTrackUri(pluginId, track.id);
+  return {
+    path: uri,
+    url: formatMediaUrl(pluginId, track.id),
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    trackNo: track.trackNo,
+    discNo: track.discNo,
+    year: track.year,
+    duration: track.duration,
+    bitrate: null,
+    sampleRate: null,
+    bitsPerSample: null,
+    codec: null,
+    source: 'plugin',
+    pluginId,
+    trackId: track.id,
+    artworkUrl: track.artworkUrl,
+    pluginMeta: track.extra,
+  };
+}
+
 function resolveTrackInputForPlugin(pluginId, input) {
   if (!input) return null;
   const rawUri =
@@ -338,8 +416,12 @@ function resolveTrackInputForPlugin(pluginId, input) {
     const parsed = parseTrackUri(rawUri);
     if (parsed) {
       const snap = trackSnapshots.get(rawUri);
-      if (snap) return toDreamisleSong(parsed.pluginId, snap);
-      if (typeof input === 'object' && input.title) {
+      if (snap) {
+        return parsed.pluginId === pluginId
+          ? toDreamisleSong(parsed.pluginId, snap)
+          : formatDreamisleSongFromValidatedTrack(parsed.pluginId, snap);
+      }
+      if (parsed.pluginId === pluginId && typeof input === 'object' && input.title) {
         const converted = toDreamisleSong(parsed.pluginId, { ...input, id: parsed.trackId });
         if (converted) return converted;
       }
@@ -699,7 +781,7 @@ async function resolveFullConfigForWorker(manifest) {
   const storage = getStorageFor(manifest.id);
   for (const field of manifest.configSchema || []) {
     if (!field.secret) continue;
-    const val = await storage.getSecret(`__cfg__:${field.key}`);
+    const val = await storage.getConfigSecret(field.key);
     if (val !== null) base[field.key] = val;
     else if (field.default !== undefined) base[field.key] = field.default;
   }
@@ -715,7 +797,7 @@ export async function getPluginConfigForUi(pluginId) {
   const storage = getStorageFor(pluginId);
   for (const field of entry.manifest.configSchema || []) {
     if (!field.secret) continue;
-    const existing = await storage.getSecret(`__cfg__:${field.key}`);
+    const existing = await storage.getConfigSecret(field.key);
     secretSet[field.key] = existing !== null && existing.length > 0;
   }
   return { values, secretSet };
@@ -727,31 +809,106 @@ export async function savePluginConfigFromUi(pluginId, incoming) {
   if (!entry?.manifest) throw new Error('Plugin not found');
 
   const raw = incoming && typeof incoming === 'object' ? incoming : {};
-  const plain = getPluginStoredConfig(pluginId);
+  const nextPlain = { ...getPluginStoredConfig(pluginId) };
   const storage = getStorageFor(pluginId);
+  const secretOps = [];
 
   for (const field of entry.manifest.configSchema || []) {
-    if (!Object.hasOwn(raw, field.key)) continue;
-    const val = raw[field.key];
+    const hasIncoming = Object.hasOwn(raw, field.key);
+    const val = hasIncoming ? raw[field.key] : undefined;
+
     if (field.secret) {
-      if (val === null) {
-        await storage.deleteSecret(`__cfg__:${field.key}`);
-      } else if (typeof val === 'string' && val.length > 0) {
-        await storage.setSecret(`__cfg__:${field.key}`, val);
+      if (hasIncoming) {
+        if (val === null) {
+          if (field.required) {
+            throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+          }
+          secretOps.push({ type: 'delete', key: field.key });
+        } else if (typeof val === 'string' && val.length > 0) {
+          secretOps.push({ type: 'set', key: field.key, value: val });
+        } else if (val === '' && field.required) {
+          const existing = await storage.getConfigSecret(field.key);
+          if ((!existing || existing.length === 0) && field.default === undefined) {
+            throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+          }
+        }
+      } else if (field.required) {
+        const existing = await storage.getConfigSecret(field.key);
+        if ((!existing || existing.length === 0) && field.default === undefined) {
+          throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+        }
       }
       continue;
     }
 
-    if (field.type === 'boolean') plain[field.key] = Boolean(val);
-    else if (field.type === 'number') {
-      const n = Number(val);
-      if (Number.isFinite(n)) plain[field.key] = n;
-    } else if (typeof val === 'string') {
-      plain[field.key] = val;
+    if (hasIncoming) {
+      if (field.type === 'boolean') {
+        nextPlain[field.key] = Boolean(val);
+      } else if (field.type === 'number') {
+        if (val === '' || val === null || val === undefined) {
+          if (field.required) {
+            throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+          }
+          delete nextPlain[field.key];
+        } else {
+          const n = Number(val);
+          if (!Number.isFinite(n)) {
+            throw new PluginError(
+              'INVALID_CONFIG',
+              `Field "${field.label}" must be a valid number`
+            );
+          }
+          if (Number.isFinite(field.min) && n < field.min) {
+            throw new PluginError(
+              'INVALID_CONFIG',
+              `Field "${field.label}" must be >= ${field.min}`
+            );
+          }
+          if (Number.isFinite(field.max) && n > field.max) {
+            throw new PluginError(
+              'INVALID_CONFIG',
+              `Field "${field.label}" must be <= ${field.max}`
+            );
+          }
+          nextPlain[field.key] = n;
+        }
+      } else if (field.type === 'select') {
+        if (
+          typeof val !== 'string' ||
+          !Array.isArray(field.options) ||
+          !field.options.some((o) => o.value === val)
+        ) {
+          throw new PluginError('INVALID_CONFIG', `Invalid option for field "${field.label}"`);
+        }
+        nextPlain[field.key] = val;
+      } else {
+        if (typeof val !== 'string') {
+          throw new PluginError('INVALID_CONFIG', `Field "${field.label}" must be a string`);
+        }
+        if (field.required && val.trim().length === 0) {
+          throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+        }
+        nextPlain[field.key] = val;
+      }
+    } else if (field.required) {
+      const currentVal = Object.hasOwn(nextPlain, field.key) ? nextPlain[field.key] : field.default;
+      if (field.type === 'number') {
+        if (!Number.isFinite(currentVal)) {
+          throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+        }
+      } else if (field.type !== 'boolean') {
+        if (typeof currentVal !== 'string' || currentVal.trim().length === 0) {
+          throw new PluginError('INVALID_CONFIG', `Field "${field.label}" is required`);
+        }
+      }
     }
   }
 
-  setPluginStoredConfig(pluginId, plain);
+  for (const op of secretOps) {
+    if (op.type === 'delete') await storage.deleteConfigSecret(op.key);
+    else if (op.type === 'set') await storage.setConfigSecret(op.key, op.value);
+  }
+  setPluginStoredConfig(pluginId, nextPlain);
 
   // 配置变更可能影响音质/接口地址/代理参数，清理该插件的流缓存与本地音频预载缓存
   const prefix = `${pluginId}:`;
@@ -761,7 +918,7 @@ export async function savePluginConfigFromUi(pluginId, incoming) {
   mediaCacheHooks.invalidatePlugin?.(pluginId);
 
   const proc = pluginProcesses.get(pluginId);
-  if (proc && proc.status === 'running') {
+  if (proc && (proc.status === 'running' || proc.status === 'starting')) {
     const full = await resolveFullConfigForWorker(entry.manifest);
     proc.pushConfig(full);
   }
@@ -932,6 +1089,18 @@ export async function refreshInstalledPlugins({ startEnabled = false } = {}) {
   }
   scannedOnce = true;
 
+  // 清理已从磁盘移除或已失效的孤儿插件进程
+  const orphanIds = [];
+  for (const [id] of pluginProcesses) {
+    const entry = installedPlugins.get(id);
+    if (!entry || entry.invalid) {
+      orphanIds.push(id);
+    }
+  }
+  if (orphanIds.length > 0) {
+    await Promise.allSettled(orphanIds.map((id) => stopPluginWorker(id)));
+  }
+
   if (startEnabled) {
     const enabledSet = new Set(getPluginEnabledIds());
     await Promise.all(
@@ -1045,36 +1214,62 @@ export async function restartPlugin(pluginId) {
   return listPluginSummaries();
 }
 
-export async function installPluginFolder(folderPath) {
-  const installed = await installPluginFromFolder(folderPath);
-  const wasEnabled = getPluginEnabledIds().includes(installed.id);
-  await stopPluginWorker(installed.id);
-  await refreshInstalledPlugins({ startEnabled: false });
-  // 新安装默认启用；覆盖升级保持原先启停状态
-  if (wasEnabled || !getPluginEnabledIds().includes(installed.id)) {
-    setPluginEnabledId(installed.id, true);
-    await startPluginWorker(installed.id).catch(() => {});
-  }
+async function installPluginFromValidatedSource(manifestId, sourceDir) {
+  startingWorkers.delete(manifestId);
+  restartingWorkers.delete(manifestId);
+
+  const installed = await runPluginLifecycleOp(manifestId, async () => {
+    const wasInstalled = installedPlugins.has(manifestId);
+    const wasEnabled = getPluginEnabledIds().includes(manifestId);
+    await stopPluginWorkerUnlocked(manifestId);
+    const result = await installPluginFromFolder(sourceDir);
+    await refreshInstalledPlugins({ startEnabled: false });
+    // 新安装默认启用；覆盖升级严格保持原先启停状态
+    if (!wasInstalled || wasEnabled) {
+      setPluginEnabledId(result.id, true);
+      await startPluginWorkerUnlocked(result.id).catch(() => {});
+    }
+    return result;
+  });
+
   notifyRendererPluginsChanged({ immediate: true });
   return { installed: installed.manifest, plugins: listPluginSummaries() };
+}
+
+export async function installPluginFolder(folderPath) {
+  await ensurePluginsScanned();
+  const preview = await readValidatedPluginDir(folderPath);
+  if (!preview.ok) {
+    throw new Error(preview.errors.join('；'));
+  }
+  return installPluginFromValidatedSource(preview.manifest.id, folderPath);
 }
 
 export async function installPluginZip(zipPath) {
-  const installed = await installPluginFromZip(zipPath);
-  await stopPluginWorker(installed.id);
-  await refreshInstalledPlugins({ startEnabled: false });
-  setPluginEnabledId(installed.id, true);
-  await startPluginWorker(installed.id).catch(() => {});
-  notifyRendererPluginsChanged({ immediate: true });
-  return { installed: installed.manifest, plugins: listPluginSummaries() };
+  await ensurePluginsScanned();
+  const staged = await stagePluginFromZip(zipPath);
+  try {
+    return await installPluginFromValidatedSource(staged.manifest.id, staged.candidateDir);
+  } finally {
+    await staged.cleanup();
+  }
 }
 
 export async function uninstallPlugin(pluginId) {
-  await stopPluginWorker(pluginId);
-  pluginStorages.delete(pluginId);
-  clearPluginStoredState(pluginId);
-  await uninstallPluginFiles(pluginId, { clearData: true });
-  await refreshInstalledPlugins({ startEnabled: false });
+  await ensurePluginsScanned();
+  startingWorkers.delete(pluginId);
+  restartingWorkers.delete(pluginId);
+  await runPluginLifecycleOp(pluginId, async () => {
+    const existing = installedPlugins.get(pluginId);
+    await stopPluginWorkerUnlocked(pluginId);
+    pluginStorages.delete(pluginId);
+    clearPluginStoredState(pluginId);
+    await uninstallPluginFiles(pluginId, {
+      clearData: true,
+      actualDir: existing?.dir || null,
+    });
+    await refreshInstalledPlugins({ startEnabled: false });
+  });
   return listPluginSummaries();
 }
 
@@ -1189,7 +1384,8 @@ async function downloadCoverWithRetry(url, permissions, headers = undefined) {
         const buffer = await readResponseBufferWithLimit(
           res,
           MAX_COVER_DOWNLOAD_BYTES,
-          'Cover image exceeded 15MB limit'
+          'Cover image exceeded 15MB limit',
+          { timeoutMs: COVER_DOWNLOAD_TIMEOUT_MS, idleTimeoutMs: COVER_DOWNLOAD_TIMEOUT_MS }
         );
         if (!buffer.byteLength) return null;
         return {
@@ -1363,10 +1559,12 @@ export async function matchOnlineLyricsForLocalTrack(songMeta) {
   const cacheFile = cacheDir ? path.join(cacheDir, `${cacheKeyHash}.json`) : null;
   if (cacheFile) {
     try {
-      const cached = JSON.parse(await fs.readFile(cacheFile, 'utf8'));
-      if (cached && typeof cached === 'object') {
-        return { pluginLyrics: true, ...cached };
+      const parsed = JSON.parse(await fs.readFile(cacheFile, 'utf8'));
+      const validated = validateLyricsPayload(parsed);
+      if (validated) {
+        return { pluginLyrics: true, ...validated };
       }
+      await fs.unlink(cacheFile).catch(() => {});
     } catch {}
   }
 
@@ -1385,8 +1583,8 @@ export async function matchOnlineLyricsForLocalTrack(songMeta) {
         { timeoutMs: 5000 }
       );
       if (payload) {
-        if (cacheFile) {
-          fs.writeFile(cacheFile, JSON.stringify(payload), 'utf8').catch(() => {});
+        if (cacheDir && cacheFile) {
+          void writeLyricsCacheAtomic(cacheDir, cacheFile, payload);
         }
         return { pluginLyrics: true, ...payload };
       }
@@ -1661,22 +1859,46 @@ export async function resolveFallbackPluginStream(
 }
 
 export async function invokePluginContextMenuAction(pluginId, actionId, track) {
-  const { proc } = await requireRunningPlugin(pluginId);
+  const { entry, proc } = await requireRunningPlugin(pluginId, 'ui-extension');
+  if (entry.manifest.permissions?.ui !== true) {
+    throw new PluginError(
+      'PERMISSION_DENIED',
+      `Plugin "${pluginId}" did not declare "ui" permission`
+    );
+  }
   return proc.invoke('ui.onContextMenuAction', { actionId, track }, { timeoutMs: 12000 });
 }
 
 export async function invokePluginDrawerItemClick(pluginId, sectionId, itemId) {
-  const { proc } = await requireRunningPlugin(pluginId);
+  const { entry, proc } = await requireRunningPlugin(pluginId, 'ui-extension');
+  if (entry.manifest.permissions?.ui !== true) {
+    throw new PluginError(
+      'PERMISSION_DENIED',
+      `Plugin "${pluginId}" did not declare "ui" permission`
+    );
+  }
   return proc.invoke('ui.onDrawerItemClick', { sectionId, itemId }, { timeoutMs: 12000 });
 }
 
 export async function invokePluginCommand(pluginId, commandId) {
-  const { proc } = await requireRunningPlugin(pluginId);
+  const { entry, proc } = await requireRunningPlugin(pluginId, 'ui-extension');
+  if (entry.manifest.permissions?.ui !== true) {
+    throw new PluginError(
+      'PERMISSION_DENIED',
+      `Plugin "${pluginId}" did not declare "ui" permission`
+    );
+  }
   return proc.invoke('ui.onCommand', { commandId }, { timeoutMs: 12000 });
 }
 
 export async function invokePluginDetailAction(pluginId, actionId, payload) {
-  const { proc } = await requireRunningPlugin(pluginId);
+  const { entry, proc } = await requireRunningPlugin(pluginId, 'ui-extension');
+  if (entry.manifest.permissions?.ui !== true) {
+    throw new PluginError(
+      'PERMISSION_DENIED',
+      `Plugin "${pluginId}" did not declare "ui" permission`
+    );
+  }
   return proc.invoke('ui.onDetailAction', { actionId, payload }, { timeoutMs: 12000 });
 }
 

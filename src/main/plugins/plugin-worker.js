@@ -64,24 +64,104 @@ function post(msg) {
   port.postMessage(msg);
 }
 
-function invokeHost(method, params) {
+function postSafeError(type, err, extra = {}) {
+  try {
+    post({ type, ...extra, error: serializePluginError(err) });
+  } catch {
+    try {
+      post({
+        type,
+        ...extra,
+        error: {
+          isPluginError: true,
+          code: 'INTERNAL_ERROR',
+          message: String(err?.message || 'Unknown plugin error'),
+        },
+      });
+    } catch {}
+  }
+}
+
+function invokeHost(method, params, { signal = null, timeoutMs = 60000 } = {}) {
+  if (signal?.aborted) {
+    return Promise.reject(new PluginError('TIMEOUT', 'Request aborted'));
+  }
   return new Promise((resolve, reject) => {
     const id = `h-${++hostReqSeq}`;
-    hostPending.set(id, { resolve, reject });
-    post({ type: 'host-rpc', id, method, params });
+    let settled = false;
+    let timer = null;
+    let cleanupAbort = null;
+
+    const settle = (err, result) => {
+      if (settled) return;
+      settled = true;
+      hostPending.delete(id);
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (cleanupAbort) {
+        cleanupAbort();
+        cleanupAbort = null;
+      }
+      if (err) reject(err);
+      else resolve(result);
+    };
+
+    if (signal) {
+      const onAbort = () => {
+        try {
+          post({ type: 'host-cancel', id });
+        } catch {}
+        settle(new PluginError('TIMEOUT', 'Request aborted'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanupAbort = () => signal.removeEventListener('abort', onAbort);
+    }
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          post({ type: 'host-cancel', id });
+        } catch {}
+        settle(new PluginError('TIMEOUT', `Host RPC ${method} timed out`));
+      }, timeoutMs);
+    }
+
+    hostPending.set(id, {
+      resolve: (val) => settle(null, val),
+      reject: (err) => settle(err),
+    });
+
+    try {
+      post({ type: 'host-rpc', id, method, params });
+    } catch (err) {
+      settle(new PluginError('INTERNAL_ERROR', err?.message || 'Failed to send host RPC'));
+    }
   });
 }
 
 function sendLog(level, msg, meta) {
-  post({
-    type: 'log',
-    level,
-    message: typeof msg === 'string' ? msg : String(msg),
-    meta:
-      meta !== undefined
-        ? String(typeof meta === 'object' ? JSON.stringify(meta) : meta)
-        : undefined,
-  });
+  let serializedMeta;
+  if (meta !== undefined) {
+    if (typeof meta === 'object' && meta !== null) {
+      try {
+        serializedMeta = JSON.stringify(meta);
+      } catch {
+        serializedMeta = String(meta);
+      }
+    } else {
+      serializedMeta = String(meta);
+    }
+  }
+  try {
+    post({
+      type: 'log',
+      level,
+      message: typeof msg === 'string' ? msg : String(msg),
+      meta: serializedMeta,
+    });
+  } catch {}
 }
 
 function buildContext() {
@@ -97,23 +177,43 @@ function buildContext() {
     },
     http: {
       async fetch(url, init = {}) {
-        const signal = init?.signal;
+        const signal = init?.signal || null;
         if (signal?.aborted) {
           throw new PluginError('TIMEOUT', 'Request aborted');
         }
         let bodyPayload;
         if (typeof init?.body === 'string') {
           bodyPayload = { kind: 'text', data: init.body };
-        } else if (init?.body instanceof Uint8Array || ArrayBuffer.isView(init?.body)) {
-          bodyPayload = { kind: 'bytes', data: Buffer.from(init.body).toString('base64') };
+        } else if (ArrayBuffer.isView(init?.body)) {
+          bodyPayload = {
+            kind: 'bytes',
+            data: Buffer.from(
+              init.body.buffer,
+              init.body.byteOffset,
+              init.body.byteLength
+            ).toString('base64'),
+          };
+        } else if (init?.body instanceof ArrayBuffer) {
+          bodyPayload = {
+            kind: 'bytes',
+            data: Buffer.from(init.body).toString('base64'),
+          };
         }
-        const res = await invokeHost('http.fetch', {
-          url: String(url),
-          method: typeof init?.method === 'string' ? init.method : 'GET',
-          headers: init?.headers && typeof init.headers === 'object' ? init.headers : undefined,
-          body: bodyPayload,
-          timeoutMs: Number.isFinite(init?.timeoutMs) ? init.timeoutMs : 12000,
-        });
+        const reqTimeoutMs = Math.min(
+          30000,
+          Math.max(1000, Number.isFinite(init?.timeoutMs) ? init.timeoutMs : 12000)
+        );
+        const res = await invokeHost(
+          'http.fetch',
+          {
+            url: String(url),
+            method: typeof init?.method === 'string' ? init.method : 'GET',
+            headers: init?.headers && typeof init.headers === 'object' ? init.headers : undefined,
+            body: bodyPayload,
+            timeoutMs: reqTimeoutMs,
+          },
+          { signal, timeoutMs: reqTimeoutMs + 15000 }
+        );
         const rawBytes = Buffer.from(res.bodyBase64 || '', 'base64');
         return {
           status: res.status,
@@ -400,14 +500,27 @@ async function dispatchRpc(method, params, signal) {
     case 'auth.qrStart': {
       const fn = ensureMethod(plugin.auth?.qr, 'start', 'auth.qr');
       const res = await fn();
+      const key = typeof res?.key === 'string' ? res.key.trim() : String(res?.key ?? '').trim();
+      if (!key || key.length > 512) {
+        throw new PluginError('INTERNAL_ERROR', 'QR login start returned empty or invalid key');
+      }
+      const rawQrDataUrl = typeof res?.qrDataUrl === 'string' ? res.qrDataUrl.trim() : '';
+      const qrDataUrl =
+        rawQrDataUrl &&
+        rawQrDataUrl.length <= 512 * 1024 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawQrDataUrl)
+          ? rawQrDataUrl
+          : undefined;
+      const qrText =
+        typeof res?.qrText === 'string' && res.qrText.trim()
+          ? res.qrText.trim().slice(0, 4096)
+          : undefined;
       return {
-        key: String(res?.key || ''),
-        qrText: typeof res?.qrText === 'string' ? res.qrText : undefined,
-        qrDataUrl:
-          typeof res?.qrDataUrl === 'string' && res.qrDataUrl.startsWith('data:image/')
-            ? res.qrDataUrl
-            : undefined,
-        expiresInSec: Number.isFinite(res?.expiresInSec) ? res.expiresInSec : 180,
+        key,
+        qrText,
+        qrDataUrl,
+        expiresInSec:
+          Number.isFinite(res?.expiresInSec) && res.expiresInSec > 0 ? res.expiresInSec : 180,
         tip: typeof res?.tip === 'string' ? res.tip.slice(0, 200) : undefined,
       };
     }
@@ -528,7 +641,7 @@ port.on('message', async (event) => {
         : { supported: false };
       post({ type: 'ready', authMeta });
     } catch (err) {
-      post({ type: 'init-error', error: serializePluginError(err) });
+      postSafeError('init-error', err);
     }
     return;
   }
@@ -564,12 +677,20 @@ port.on('message', async (event) => {
     activeControllers.set(msg.id, ac);
     try {
       const result = await dispatchRpc(msg.method, msg.params, ac.signal);
-      post({ type: 'rpc-res', id: msg.id, result });
+      try {
+        post({ type: 'rpc-res', id: msg.id, result });
+      } catch (cloneErr) {
+        postSafeError(
+          'rpc-res',
+          new PluginError('INTERNAL_ERROR', cloneErr?.message || 'RPC result is not serializable'),
+          { id: msg.id }
+        );
+      }
       if (msg.method === 'shutdown') {
         setTimeout(() => process.exit(0), 20);
       }
     } catch (err) {
-      post({ type: 'rpc-res', id: msg.id, error: serializePluginError(err) });
+      postSafeError('rpc-res', err, { id: msg.id });
     } finally {
       activeControllers.delete(msg.id);
     }

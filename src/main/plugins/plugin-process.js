@@ -16,7 +16,65 @@ const WORKER_SCRIPT_PATH = path.join(__dirname, 'plugin-worker.js');
 const INIT_TIMEOUT_MS = 10000;
 const SHUTDOWN_TIMEOUT_MS = 2000;
 const MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024; // 10MB
+const MAX_HTTP_REQUEST_BYTES = 10 * 1024 * 1024; // 10MB
+const MAX_HTTP_HEADERS_COUNT = 64;
+const MAX_HTTP_HEADER_KEY_LEN = 128;
+const MAX_HTTP_HEADER_VAL_LEN = 8192;
 const MAX_LOG_ENTRIES = 100;
+
+const ALLOWED_WORKER_ENV_KEYS = Object.freeze([
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'COMSPEC',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'NODE_ENV',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+]);
+
+function buildScrubbedWorkerEnv() {
+  const env = {};
+  for (const key of ALLOWED_WORKER_ENV_KEYS) {
+    if (Object.hasOwn(process.env, key) && process.env[key] !== undefined) {
+      env[key] = process.env[key];
+    }
+  }
+  return env;
+}
+
+function sanitizeHttpRequestHeaders(rawHeaders) {
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    return undefined;
+  }
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (count >= MAX_HTTP_HEADERS_COUNT) break;
+    if (typeof k !== 'string' || v === undefined || v === null) continue;
+    const key = k.trim();
+    if (!key || key.length > MAX_HTTP_HEADER_KEY_LEN || /[\r\n]/.test(key)) continue;
+    const val = String(v);
+    if (val.length > MAX_HTTP_HEADER_VAL_LEN || /[\r\n]/.test(val)) continue;
+    out[key] = val;
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
 
 // 反向 host-rpc 权限表：未在 manifest.permissions 中显式声明对应权限一律拒绝
 const HOST_RPC_PERMISSION = Object.freeze({
@@ -79,10 +137,27 @@ export class PluginProcess {
 
     this.reqSeq = 0;
     this.pending = new Map();
+    this.activeHostFetches = new Map();
+    this.pendingConfig = null;
     this.startPromise = null;
     this.stopPromise = null;
     this.childExitPromise = null;
     this.stopping = false;
+  }
+
+  rejectAllPending(reason) {
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      if (entry.cleanupAbort) entry.cleanupAbort();
+      entry.reject(new PluginError('INTERNAL_ERROR', reason || 'Plugin stopped'));
+      this.pending.delete(id);
+    }
+    for (const [id, ac] of this.activeHostFetches) {
+      this.activeHostFetches.delete(id);
+      try {
+        ac.abort();
+      } catch {}
+    }
   }
 
   pushLog(level, message, meta) {
@@ -112,10 +187,14 @@ export class PluginProcess {
 
     this.startPromise = new Promise((resolve, reject) => {
       let settled = false;
+      let initTimer = null;
       const finish = (err) => {
         if (settled) return;
         settled = true;
-        clearTimeout(initTimer);
+        if (initTimer) {
+          clearTimeout(initTimer);
+          initTimer = null;
+        }
         this.startPromise = null;
         if (err) reject(err);
         else resolve();
@@ -126,6 +205,7 @@ export class PluginProcess {
         child = utilityProcess.fork(WORKER_SCRIPT_PATH, [], {
           serviceName: `dreamisle-plugin-${this.manifest.id}`,
           stdio: 'pipe',
+          env: buildScrubbedWorkerEnv(),
         });
       } catch (err) {
         this.setStatus('crashed', err.message);
@@ -134,6 +214,7 @@ export class PluginProcess {
       }
 
       this.child = child;
+      this.pendingConfig = null;
       this.childExitPromise = new Promise((res) => {
         child.once('exit', () => res());
       });
@@ -146,12 +227,18 @@ export class PluginProcess {
           } catch {}
         }
       });
-      const initTimer = setTimeout(() => {
+      initTimer = setTimeout(() => {
         const err = new PluginError('TIMEOUT', 'Plugin activation timed out');
         this.pushLog('error', err.message);
         this.killNow('crashed', err.message);
         finish(err);
       }, INIT_TIMEOUT_MS);
+
+      // 持续消费 stdout，避免插件向 stdout 输出超过 64KB 管道缓冲区时触发子进程死锁
+      child.stdout?.on('data', (chunk) => {
+        const text = chunk.toString('utf8').trim();
+        if (text) this.pushLog('debug', text);
+      });
 
       child.stderr?.on('data', (chunk) => {
         const text = chunk.toString('utf8').trim();
@@ -170,6 +257,13 @@ export class PluginProcess {
           }
           this.authMeta = msg.authMeta || { supported: false };
           this.setStatus('running', null);
+          if (this.pendingConfig !== null) {
+            const cfgToPush = this.pendingConfig;
+            this.pendingConfig = null;
+            try {
+              child.postMessage({ type: 'config-changed', config: cfgToPush });
+            } catch {}
+          }
           this.pushLog('info', `Plugin v${this.manifest.version} activated (PID ${child.pid})`);
           finish(null);
           return;
@@ -185,6 +279,17 @@ export class PluginProcess {
 
         if (msg.type === 'log') {
           this.pushLog(msg.level, msg.message, msg.meta);
+          return;
+        }
+
+        if (msg.type === 'host-cancel') {
+          const ac = this.activeHostFetches.get(msg.id);
+          if (ac) {
+            this.activeHostFetches.delete(msg.id);
+            try {
+              ac.abort();
+            } catch {}
+          }
           return;
         }
 
@@ -211,12 +316,7 @@ export class PluginProcess {
           ? null
           : this.lastError || `Plugin process exited unexpectedly (code ${code})`;
 
-        for (const [id, entry] of this.pending) {
-          clearTimeout(entry.timer);
-          if (entry.cleanupAbort) entry.cleanupAbort();
-          entry.reject(new PluginError('INTERNAL_ERROR', exitMsg || 'Plugin stopped'));
-          this.pending.delete(id);
-        }
+        this.rejectAllPending(exitMsg || 'Plugin stopped');
 
         if (!settled) {
           this.setStatus(wasStopping ? 'stopped' : 'crashed', exitMsg);
@@ -247,11 +347,26 @@ export class PluginProcess {
       if (this.child === child) {
         try {
           child.postMessage({ type: 'host-rpc-res', id: msg.id, ...payload });
-        } catch {}
+        } catch (postErr) {
+          try {
+            child.postMessage({
+              type: 'host-rpc-res',
+              id: msg.id,
+              error: {
+                isPluginError: true,
+                code: 'INTERNAL_ERROR',
+                message: String(postErr?.message || 'Failed to serialize host RPC response'),
+              },
+            });
+          } catch {}
+        }
       }
     };
 
     try {
+      if (this.stopping) {
+        throw new PluginError('INTERNAL_ERROR', 'Plugin is stopping');
+      }
       const { method, params } = msg;
       const requiredPerm = HOST_RPC_PERMISSION[method];
       if (requiredPerm && this.manifest.permissions?.[requiredPerm] !== true) {
@@ -261,8 +376,16 @@ export class PluginProcess {
         );
       }
 
+      if (
+        (method === 'secrets.get' || method === 'secrets.set' || method === 'secrets.delete') &&
+        typeof params?.key === 'string' &&
+        params.key.startsWith('__cfg__:')
+      ) {
+        throw new PluginError('PERMISSION_DENIED', 'Access to host config secrets is denied');
+      }
+
       if (method === 'http.fetch') {
-        const result = await this.executeScopedHttpFetch(params);
+        const result = await this.executeScopedHttpFetch(params, msg.id);
         reply({ result });
       } else if (method === 'storage.get') {
         reply({ result: await this.storage.get(params?.key) });
@@ -313,42 +436,78 @@ export class PluginProcess {
     }
   }
 
-  async executeScopedHttpFetch(params) {
+  async executeScopedHttpFetch(params, rpcId = null) {
     const timeoutMs = Math.min(30000, Math.max(1000, Number(params?.timeoutMs) || 12000));
+    const startedAt = Date.now();
     let body;
     if (params?.body?.kind === 'text') {
+      if (typeof params.body.data !== 'string') {
+        throw new PluginError('INVALID_CONFIG', 'Invalid HTTP text body');
+      }
+      if (Buffer.byteLength(params.body.data, 'utf8') > MAX_HTTP_REQUEST_BYTES) {
+        throw new PluginError('INVALID_CONFIG', 'HTTP request body exceeded 10MB limit');
+      }
       body = params.body.data;
     } else if (params?.body?.kind === 'bytes') {
+      if (typeof params.body.data !== 'string') {
+        throw new PluginError('INVALID_CONFIG', 'Invalid HTTP binary body');
+      }
+      const maxBase64Len = Math.ceil((MAX_HTTP_REQUEST_BYTES * 4) / 3) + 4;
+      if (params.body.data.length > maxBase64Len) {
+        throw new PluginError('INVALID_CONFIG', 'HTTP request body exceeded 10MB limit');
+      }
       body = Buffer.from(params.body.data, 'base64');
+      if (body.byteLength > MAX_HTTP_REQUEST_BYTES) {
+        throw new PluginError('INVALID_CONFIG', 'HTTP request body exceeded 10MB limit');
+      }
     }
 
-    const res = await scopedFetch(params?.url, this.manifest.permissions, {
-      method: typeof params?.method === 'string' ? params.method.toUpperCase() : 'GET',
-      headers: params?.headers && typeof params.headers === 'object' ? params.headers : undefined,
-      body,
-      timeoutMs,
-    });
+    const sanitizedHeaders = sanitizeHttpRequestHeaders(params?.headers);
+    const ac = new AbortController();
+    if (rpcId !== null && rpcId !== undefined) {
+      this.activeHostFetches.set(rpcId, ac);
+    }
 
-    const bodyBuf = await readResponseBufferWithLimit(
-      res,
-      MAX_HTTP_RESPONSE_BYTES,
-      'HTTP response exceeded 10MB limit'
-    );
+    try {
+      const res = await scopedFetch(params?.url, this.manifest.permissions, {
+        method: typeof params?.method === 'string' ? params.method.toUpperCase() : 'GET',
+        headers: sanitizedHeaders,
+        body,
+        timeoutMs,
+        signal: ac.signal,
+      });
 
-    const headers = {};
-    res.headers.forEach((value, key) => {
-      headers[key] = value;
-    });
-    const setCookies =
-      typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      const remainingTimeoutMs = Math.max(1000, timeoutMs - (Date.now() - startedAt));
+      const bodyBuf = await readResponseBufferWithLimit(
+        res,
+        MAX_HTTP_RESPONSE_BYTES,
+        'HTTP response exceeded 10MB limit',
+        {
+          timeoutMs: remainingTimeoutMs,
+          idleTimeoutMs: Math.min(10000, remainingTimeoutMs),
+          signal: ac.signal,
+        }
+      );
 
-    return {
-      status: res.status,
-      ok: res.ok,
-      headers,
-      setCookies,
-      bodyBase64: bodyBuf.toString('base64'),
-    };
+      const headers = {};
+      res.headers.forEach((value, key) => {
+        headers[key] = value;
+      });
+      const setCookies =
+        typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+
+      return {
+        status: res.status,
+        ok: res.ok,
+        headers,
+        setCookies,
+        bodyBase64: bodyBuf.toString('base64'),
+      };
+    } finally {
+      if (rpcId !== null && rpcId !== undefined && this.activeHostFetches.get(rpcId) === ac) {
+        this.activeHostFetches.delete(rpcId);
+      }
+    }
   }
 
   async invoke(method, params = {}, { timeoutMs = 10000, signal = null } = {}) {
@@ -398,9 +557,12 @@ export class PluginProcess {
 
   pushConfig(config) {
     if (this.status === 'running' && this.child) {
+      this.pendingConfig = null;
       try {
         this.child.postMessage({ type: 'config-changed', config });
       } catch {}
+    } else if (this.status === 'starting') {
+      this.pendingConfig = config;
     }
   }
 
@@ -415,6 +577,8 @@ export class PluginProcess {
   killNow(nextStatus = 'stopped', errorMsg = null) {
     const child = this.child;
     this.child = null;
+    this.pendingConfig = null;
+    this.rejectAllPending(errorMsg || 'Plugin stopped');
     this.setStatus(nextStatus, errorMsg);
     if (child) {
       try {
@@ -426,11 +590,13 @@ export class PluginProcess {
   async stop() {
     if (this.stopPromise) return this.stopPromise;
     this.stopping = true;
+    this.pendingConfig = null;
 
     this.stopPromise = (async () => {
       const child = this.child;
       const exitPromise = this.childExitPromise;
       if (!child) {
+        this.rejectAllPending('Plugin stopped');
         this.setStatus('stopped', null);
         return;
       }
@@ -462,6 +628,7 @@ export class PluginProcess {
         if (timer) clearTimeout(timer);
       }
 
+      this.rejectAllPending('Plugin stopped');
       this.setStatus('stopped', null);
     })().finally(() => {
       this.stopPromise = null;

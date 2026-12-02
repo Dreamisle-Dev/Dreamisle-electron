@@ -84,19 +84,27 @@ export function registerPluginIpc() {
   });
 
   handleMainIpc('plugins:installFolder', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({
-      properties: ['openDirectory'],
-    });
+    const win = getMainWindow();
+    const opts = { properties: ['openDirectory'] };
+    const { canceled, filePaths } =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, opts)
+        : await dialog.showOpenDialog(opts);
     if (canceled || !filePaths?.[0]) return { ok: true, canceled: true };
     if (!(await confirmPluginInstallTrust(filePaths[0]))) return { ok: true, canceled: true };
     return wrapResult(() => installPluginFolder(filePaths[0]));
   });
 
   handleMainIpc('plugins:installZip', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({
+    const win = getMainWindow();
+    const opts = {
       properties: ['openFile'],
       filters: [{ name: 'Dreamisle Plugin Archive', extensions: ['zip', 'dplugin'] }],
-    });
+    };
+    const { canceled, filePaths } =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, opts)
+        : await dialog.showOpenDialog(opts);
     if (canceled || !filePaths?.[0]) return { ok: true, canceled: true };
     if (!(await confirmPluginInstallTrust(filePaths[0]))) return { ok: true, canceled: true };
     return wrapResult(() => installPluginZip(filePaths[0]));

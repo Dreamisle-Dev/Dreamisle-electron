@@ -3,7 +3,11 @@
 // 并统一附加 CORS 响应头使 Web Audio 实时 FFT 频谱与 10 段均衡器零污染工作。
 import { app, protocol } from 'electron';
 import path from 'node:path';
-import { formatTrackUri, parseMediaUrl } from '../../../packages/dreamisle-plugin-sdk/src/index.js';
+import {
+  AUDIO_QUALITIES,
+  formatTrackUri,
+  parseMediaUrl,
+} from '../../../packages/dreamisle-plugin-sdk/src/index.js';
 import {
   createMediaCacheManager,
   normalizeAudioContentType,
@@ -74,6 +78,12 @@ export function registerPluginMediaProtocol() {
     if (!parsed) {
       return new Response('Invalid media URL', { status: 400, headers: CORS_HEADERS });
     }
+    try {
+      const rawQuality = new URL(request.url).searchParams.get('q');
+      if (rawQuality && !AUDIO_QUALITIES.includes(rawQuality)) {
+        return new Response('Invalid audio quality', { status: 400, headers: CORS_HEADERS });
+      }
+    } catch {}
 
     const { pluginId, trackId, quality } = parsed;
     const songUri = formatTrackUri(pluginId, trackId);
@@ -145,7 +155,9 @@ export function registerPluginMediaProtocol() {
       }
 
       return new Response(
-        method === 'HEAD' ? null : mediaCache.createEntryRangeBody(entry, start, end, request.signal),
+        method === 'HEAD'
+          ? null
+          : mediaCache.createEntryRangeBody(entry, start, end, request.signal),
         {
           status: isRange ? 206 : 200,
           headers: outHeaders,
@@ -158,7 +170,10 @@ export function registerPluginMediaProtocol() {
       notifyRendererStreamError(songUri, err);
       emitLifecycleTrackError(songUri, err);
       return new Response(err?.message || 'Plugin stream failed', {
-        status: err?.status && err.status >= 400 && err.status < 600 ? err.status : errorStatusForCode(err?.code),
+        status:
+          err?.status && err.status >= 400 && err.status < 600
+            ? err.status
+            : errorStatusForCode(err?.code),
         headers: CORS_HEADERS,
       });
     }

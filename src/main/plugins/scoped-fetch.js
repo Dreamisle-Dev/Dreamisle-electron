@@ -22,6 +22,37 @@ const CROSS_ORIGIN_STRIP_HEADERS = new Set([
   'origin',
   'host',
 ]);
+const FORBIDDEN_REQUEST_HEADERS = new Set([
+  'host',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'proxy-authorization',
+  'te',
+  'keep-alive',
+  'proxy-connection',
+]);
+
+function normalizeRequestHeaders(rawHeaders) {
+  const out = {};
+  const seenLower = new Map();
+  if (!rawHeaders || typeof rawHeaders !== 'object') return out;
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (typeof k !== 'string' || v === undefined || v === null) continue;
+    const key = k.trim();
+    if (!key || /[\r\n]/.test(key)) continue;
+    const val = String(v);
+    if (/[\r\n]/.test(val)) continue;
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_REQUEST_HEADERS.has(lower)) continue;
+    if (seenLower.has(lower)) {
+      delete out[seenLower.get(lower)];
+    }
+    seenLower.set(lower, key);
+    out[key] = val;
+  }
+  return out;
+}
 
 /**
  * 在 TCP 建连前校验 DNS 解析出的全部 IP，阻断指向回环/私网/链路本地/CGNAT 等地址的域名与 DNS rebinding。
@@ -162,17 +193,15 @@ function sendSingleHop(
         ? publicHttpsAgent
         : publicHttpAgent;
 
-    const reqHeaders = {};
+    const reqHeaders = normalizeRequestHeaders(headers);
     let hasAcceptEncoding = false;
     let hasContentLength = false;
     let hasRange = false;
-    for (const [k, v] of Object.entries(headers)) {
-      if (v === undefined || v === null) continue;
+    for (const k of Object.keys(reqHeaders)) {
       const lower = k.toLowerCase();
       if (lower === 'accept-encoding') hasAcceptEncoding = true;
       if (lower === 'content-length') hasContentLength = true;
       if (lower === 'range') hasRange = true;
-      reqHeaders[k] = String(v);
     }
     if (!hasAcceptEncoding && !hasRange) {
       reqHeaders['Accept-Encoding'] = 'gzip, deflate, br';
@@ -225,7 +254,7 @@ function sendSingleHop(
       try {
         const res = new Response(bodyStream, { status, statusText, headers: webHeaders });
         if (typeof onStreamClose === 'function') {
-          if (bodyStream) {
+          if (bodyStream && !incoming.destroyed && !incoming.closed && !incoming.complete) {
             incoming.once('close', onStreamClose);
           } else {
             onStreamClose();
@@ -253,12 +282,13 @@ function sendSingleHop(
 }
 
 /**
- * 流式读取 Response 字节体并在超过 maxBytes 时立即取消底层流，防止恶意大包导致主进程 OOM。
+ * 流式读取 Response 字节体并在超过 maxBytes 或超时时立即取消底层流，防止恶意大包导致主进程 OOM 或连接池永久卡死。
  */
 export async function readResponseBufferWithLimit(
   res,
   maxBytes,
-  errorMessage = `HTTP response exceeded ${maxBytes} bytes limit`
+  errorMessage = `HTTP response exceeded ${maxBytes} bytes limit`,
+  { timeoutMs = 15000, idleTimeoutMs = 10000, signal = null } = {}
 ) {
   const rawCl = res?.headers?.get?.('content-length');
   if (rawCl) {
@@ -278,10 +308,61 @@ export async function readResponseBufferWithLimit(
   const reader = res.body.getReader();
   const chunks = [];
   let total = 0;
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+
+  const readNext = async () => {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {});
+      throw new PluginError('TIMEOUT', 'Request aborted');
+    }
+    let waitMs = idleTimeoutMs > 0 ? idleTimeoutMs : 0;
+    if (deadline > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        await reader.cancel().catch(() => {});
+        throw new PluginError('TIMEOUT', 'HTTP response body read timed out');
+      }
+      waitMs = waitMs > 0 ? Math.min(waitMs, remaining) : remaining;
+    }
+    if (waitMs <= 0 && !signal) {
+      return reader.read();
+    }
+
+    let timer = null;
+    let onAbort = null;
+    let abortErr = null;
+    try {
+      const result = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          if (waitMs > 0) {
+            timer = setTimeout(() => {
+              abortErr = new PluginError('TIMEOUT', 'HTTP response body read timed out');
+              reject(abortErr);
+              reader.cancel().catch(() => {});
+            }, waitMs);
+          }
+          if (signal) {
+            onAbort = () => {
+              abortErr = new PluginError('TIMEOUT', 'Request aborted');
+              reject(abortErr);
+              reader.cancel().catch(() => {});
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        }),
+      ]);
+      if (abortErr) throw abortErr;
+      return result;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  };
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNext();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
@@ -307,7 +388,7 @@ export async function scopedFetch(
   let currentParsed = assertUrlAllowed(rawUrl, permissions);
   let currentMethod = typeof method === 'string' ? method.toUpperCase() : 'GET';
   let currentBody = normalizeRequestBody(body);
-  const baseHeaders = headers && typeof headers === 'object' ? { ...headers } : {};
+  const baseHeaders = normalizeRequestHeaders(headers);
   const allowLocal = permissions?.allowLocalNetwork === true;
 
   // 若调用方传入自定义 lookup（如单测），非 allowLocalNetwork 仍需包裹公网 IP 校验
@@ -316,15 +397,21 @@ export async function scopedFetch(
       ? allowLocal
         ? lookup
         : (hostname, opts, cb) => {
-            const wantAll = Boolean(opts && opts.all);
-            lookup(hostname, opts, (err, addrOrList, family) => {
-              if (err) return cb(err);
+            let callback = cb;
+            let options = opts;
+            if (typeof options === 'function') {
+              callback = options;
+              options = {};
+            }
+            const wantAll = Boolean(options && options.all);
+            lookup(hostname, options, (err, addrOrList, family) => {
+              if (err) return callback(err);
               const list = Array.isArray(addrOrList)
                 ? addrOrList
                 : [{ address: addrOrList, family }];
               const allowedList = list.filter((item) => !isPrivateIp(item.address));
               if (allowedList.length === 0) {
-                return cb(
+                return callback(
                   new PluginError(
                     'PERMISSION_DENIED',
                     `Host "${hostname}" resolved to blocked local/private IP "${list[0]?.address || ''}"`
@@ -332,8 +419,8 @@ export async function scopedFetch(
                 );
               }
               return wantAll
-                ? cb(null, allowedList)
-                : cb(null, allowedList[0].address, allowedList[0].family);
+                ? callback(null, allowedList)
+                : callback(null, allowedList[0].address, allowedList[0].family);
             });
           }
       : undefined;
@@ -387,14 +474,24 @@ export async function scopedFetch(
         if (signal?.aborted) {
           throw new PluginError('TIMEOUT', 'Request aborted');
         }
-        throw new PluginError('NETWORK_ERROR', err?.message || 'HTTP request failed', {
-          cause: err,
-        });
+        const causeDetails = {};
+        if (typeof err?.message === 'string' && err.message) {
+          causeDetails.causeMessage = err.message;
+        }
+        if (typeof err?.code === 'string' && err.code) {
+          causeDetails.causeCode = err.code;
+        }
+        throw new PluginError(
+          'NETWORK_ERROR',
+          err?.message || 'HTTP request failed',
+          Object.keys(causeDetails).length > 0 ? causeDetails : undefined
+        );
       }
 
       if (REDIRECT_STATUSES.has(res.status)) {
         const location = res.headers.get('location');
         if (!location) {
+          detachOuterAbort();
           headersReturned = true;
           return new Response(null, {
             status: res.status,
@@ -406,7 +503,12 @@ export async function scopedFetch(
           throw new PluginError('NETWORK_ERROR', 'Too many redirects');
         }
 
-        const nextUrl = new URL(location, currentParsed.href).href;
+        let nextUrl;
+        try {
+          nextUrl = new URL(location, currentParsed.href).href;
+        } catch {
+          throw new PluginError('NETWORK_ERROR', `Invalid redirect location: ${location}`);
+        }
         // 发起重定向请求之前即校验目标域名与私网限制，彻底阻断 SSRF
         const nextParsed = assertUrlAllowed(nextUrl, permissions);
 
