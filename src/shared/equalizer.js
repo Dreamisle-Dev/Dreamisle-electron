@@ -5,15 +5,14 @@
 export const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 export const EQ_GAIN_LIMIT = 12; // dB
 export const EQ_GAIN_STEP = 0.5; // dB
-export const EQ_BAND_Q = 1.8; // 更干净的频段分离度，减少 125–500 Hz 浑浊区串扰
+export const EQ_BAND_Q = 1.41; // ISO 1 倍频程标准图形均衡 Q 值（√2），相邻频段平滑衔接不断层
 
 // 每段滤波器声学拓扑：
-// - 31 Hz 采用 lowshelf (45 Hz, Butterworth Q=0.707)：极低频延伸顺滑不轰头；
-// - 62 Hz – 8 kHz 采用 peaking (Q=1.8)：收紧低中频边界，消除相邻频段叠加发闷；
-// - 16 kHz 采用 highshelf (11 kHz, Q=0.707)：避开 44.1/48 kHz 下 16k peaking 的双线性压缩，
-//   给出自然通透、不刺齿音的高频空气感。
+// - 31 Hz 采用 lowshelf (48 Hz, Butterworth Q=0.707)：极低频下潜扎实饱满；
+// - 62 Hz – 8 kHz 采用 peaking (Q=1.41)：标准 1 倍频程带宽，推拉单段即可明显感知；
+// - 16 kHz 采用 highshelf (10 kHz, Q=0.707)：常规耳机与音箱都能清晰感知的空气感与泛音亮度。
 export const EQ_BAND_SPECS = [
-  { freq: 31, type: 'lowshelf', filterFreq: 45, Q: 0.707 },
+  { freq: 31, type: 'lowshelf', filterFreq: 48, Q: 0.707 },
   { freq: 62, type: 'peaking', filterFreq: 62, Q: EQ_BAND_Q },
   { freq: 125, type: 'peaking', filterFreq: 125, Q: EQ_BAND_Q },
   { freq: 250, type: 'peaking', filterFreq: 250, Q: EQ_BAND_Q },
@@ -22,27 +21,27 @@ export const EQ_BAND_SPECS = [
   { freq: 2000, type: 'peaking', filterFreq: 2000, Q: EQ_BAND_Q },
   { freq: 4000, type: 'peaking', filterFreq: 4000, Q: EQ_BAND_Q },
   { freq: 8000, type: 'peaking', filterFreq: 8000, Q: EQ_BAND_Q },
-  { freq: 16000, type: 'highshelf', filterFreq: 11000, Q: 0.707 },
+  { freq: 16000, type: 'highshelf', filterFreq: 10000, Q: 0.707 },
 ];
 
 export const FLAT_GAINS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-// 全新通透向调音预设（增益顺序对应 31Hz → 16kHz，单位 dB）：
-// 统一采用「减法清理 250–500 Hz 浑浊箱声 + 节制 6–8 kHz 防齿音 + 柔顺 11k+ 空气感搁架」思路，
-// 避免盲目堆叠增益导致响度塌陷与听感发闷。
+// 综合 Poweramp / 发烧社区经典十段调音曲线整理的 12 套高辨识度预设（31Hz → 16kHz，单位 dB）：
+// 每套风格拉开明确的频谱重心（清澈 / 均衡 / 人声 / 流行 / ACG 女毒 / 摇滚 / 原声 / 古典 / 电子 / 低音 / 爵士 / 深夜），
+// 配合响度平衡前级与末端透明软限幅，切换即闻其别且不削顶。
 export const EQ_PRESETS = [
-  { id: 'clear', gains: [0.5, 0.5, -0.5, -2, -1.5, 0, 1.5, 2.5, 2, 3.5] },
-  { id: 'hifi', gains: [2.5, 1.5, 0, -1.5, -0.5, 0, 1, 2, 1.5, 2.5] },
-  { id: 'vocal', gains: [-1.5, -1, -1.5, -2, 0, 1.5, 3, 2.5, 1, 2.5] },
-  { id: 'pop', gains: [2, 2.5, 0.5, -1.5, -1, 0.5, 1.5, 2.5, 2, 3] },
-  { id: 'acg', gains: [1.5, 1, -0.5, -2, -1, 0.5, 2, 2.5, 2, 4] },
-  { id: 'rock', gains: [2.5, 3, 1, -1.5, -1.5, 0, 2, 3, 2, 2.5] },
-  { id: 'acoustic', gains: [-0.5, 0.5, 0, -1.5, -0.5, 0.5, 1.5, 2.5, 2, 3] },
-  { id: 'classical', gains: [2, 1.5, 0, -1, -0.5, 0, 1, 2, 2, 4] },
-  { id: 'electronic', gains: [3.5, 3, 0, -2, -2, 0, 1.5, 2.5, 2.5, 3.5] },
-  { id: 'bass', gains: [3.5, 3, 1, -2, -1, 0, 0.5, 1.5, 1.5, 2] },
-  { id: 'jazz', gains: [1.5, 2, 0.5, -0.5, -1, 0, 1, 1.5, 1.5, 3] },
-  { id: 'night', gains: [2, 1.5, 0, -1.5, -1, 0, 0, 0.5, 1, 2] },
+  { id: 'clear', gains: [-2, -1.5, -1.5, -3.5, -2.5, 0, 2.5, 4, 5, 6] },
+  { id: 'hifi', gains: [2.5, 2, 0.5, -1, -1, 0, 1, 2, 2.5, 3] },
+  { id: 'vocal', gains: [-3.5, -2.5, -1.5, 0, 3, 5, 4.5, 2.5, 0, -1] },
+  { id: 'pop', gains: [1.5, 3, 2, 0, -1, 1.5, 3, 2.5, 1.5, 1] },
+  { id: 'acg', gains: [-2, -1, 0, -1.5, 0, 2, 4.5, 4, 4.5, 5.5] },
+  { id: 'rock', gains: [4.5, 5, 2, -1.5, -3, -0.5, 2, 4, 5.5, 4] },
+  { id: 'acoustic', gains: [-1.5, 1, 3, 2, -1, 1, 2.5, 3.5, 2.5, 1.5] },
+  { id: 'classical', gains: [2, 1.5, 0.5, 0, -0.5, -1, -1, 1.5, 3.5, 5] },
+  { id: 'electronic', gains: [6.5, 6, 2.5, -2, -3.5, -1.5, 1, 3, 5, 6] },
+  { id: 'bass', gains: [7.5, 7, 4.5, 1.5, -1.5, -2, -1.5, -1, 0, -0.5] },
+  { id: 'jazz', gains: [2, 3.5, 3, 1.5, -1, 0, 1.5, 0.5, 2.5, 3] },
+  { id: 'night', gains: [4.5, 3.5, 2, 0.5, -0.5, -1.5, -3, -4.5, -5, -4.5] },
 ];
 
 export const DEFAULT_EQ = { enabled: false, gains: [...FLAT_GAINS] };
@@ -134,22 +133,23 @@ const PREAMP_PROBE_FREQS = [
   16000,
 ];
 
-// 自动前级：按真实级联幅频响应的峰值防削顶（兼顾相邻频段叠加安全与高频空气感响度保留）。
-// 真实音乐能量随频率自然滚降，10 kHz 以上极高频能量远低于满幅，给予 1 dB 极高频余量，
-// 避免轻微提亮空气感就把整首歌响度压暗；中低频重叠提升仍按真实叠加峰值全额防削顶。
+// 自动前级：做适度响度补偿（约 45% 峰值余量）而不是 100% 极端压低全曲响度；
+// 这样切预设时整体响度与平直档保持接近、被提升的频段真正“浮出来”，
+// 瞬态极端峰值再由 audio-graph.js 末端的透明软限幅器兜底防削顶。
 export function computePreampDb(gains) {
   if (!Array.isArray(gains) || gains.every((g) => !g || g <= 0)) return 0;
 
   let effectivePeak = 0;
   for (const f of PREAMP_PROBE_FREQS) {
     let mag = evaluateEqResponseDb(gains, f);
-    if (f >= 10000) mag -= 1;
+    if (f >= 10000) mag -= 1.5;
     if (mag > effectivePeak) effectivePeak = mag;
   }
 
-  if (effectivePeak <= 0.1) return 0;
-  const rounded = Math.ceil(effectivePeak / EQ_GAIN_STEP) * EQ_GAIN_STEP;
-  return -Math.min(EQ_GAIN_LIMIT + 6, rounded);
+  if (effectivePeak <= 0.5) return 0;
+  const compensated = effectivePeak * 0.45;
+  const rounded = Math.round(compensated / EQ_GAIN_STEP) * EQ_GAIN_STEP;
+  return -Math.min(EQ_GAIN_LIMIT, rounded);
 }
 
 // 曲线 → 预设 id。全平直返回 'flat'（它不是预设按钮，是「没调过」的状态），

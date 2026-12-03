@@ -60,7 +60,8 @@ function rampAudioParam(param, target, now) {
 
 export function applyEqualizerToGraph(eqState = state.equalizer) {
   if (!graph) return;
-  const effective = eqState && eqState.enabled ? eqState.gains : FLAT_GAINS;
+  const enabled = Boolean(eqState && eqState.enabled);
+  const effective = enabled ? eqState.gains : FLAT_GAINS;
   const now = graph.ctx.currentTime;
   graph.filters.forEach((node, i) => {
     const targetGain = effective[i] || 0;
@@ -68,6 +69,10 @@ export function applyEqualizerToGraph(eqState = state.equalizer) {
   });
   const targetPreamp = Math.pow(10, computePreampDb(effective) / 20);
   rampAudioParam(graph.preampNode.gain, targetPreamp, now);
+  // 均衡器关闭时软限幅器设为 1:1 透明直通；开启时在 -1 dBFS 处柔和防削顶
+  if (graph.limiterNode) {
+    graph.limiterNode.ratio.setValueAtTime(enabled ? 12 : 1, now);
+  }
   resumeAudioGraph();
 }
 
@@ -90,6 +95,13 @@ export function ensureAudioGraph() {
     });
 
     const preampNode = built.createGain();
+    const limiterNode = built.createDynamicsCompressor();
+    limiterNode.threshold.value = -1;
+    limiterNode.knee.value = 4;
+    limiterNode.ratio.value = 1;
+    limiterNode.attack.value = 0.003;
+    limiterNode.release.value = 0.12;
+
     const analyser = built.createAnalyser();
     analyser.fftSize = ANALYSER_FFT_SIZE;
     analyser.smoothingTimeConstant = ANALYSER_SMOOTHING;
@@ -100,13 +112,14 @@ export function ensureAudioGraph() {
       tail = filters[i];
     }
     tail.connect(preampNode);
-    preampNode.connect(analyser);
+    preampNode.connect(limiterNode);
+    limiterNode.connect(analyser);
     analyser.connect(built.destination);
 
     // 最后一步才接管 <audio>，避免前面抛错时提前切断原生输出
     built.createMediaElementSource(audio).connect(filters[0]);
 
-    graph = { ctx: built, filters, preampNode, analyser };
+    graph = { ctx: built, filters, preampNode, limiterNode, analyser };
     built.addEventListener('statechange', () => {
       if (built.state === 'suspended' && !audio.paused) resumeAudioGraph();
     });
