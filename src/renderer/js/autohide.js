@@ -11,10 +11,10 @@ let isHidden = false;
 // 单靠 mousemove 判断会在点完之后把条从光标底下收走，所以缓存下来给别处用。
 let lastEngaged = true;
 
-// 浮层打开时不能收：设置/统计盖住整屏，条在下面收不收看不见，
-// 但关掉浮层那一刻会露出一个空底，很突兀。专辑墙共享主舞台且需要自动隐藏播放条，不在此列。
+// 浮层打开时不能收：设置/帮助/插件详情依赖底栏或盖住整屏，
+// 关掉浮层那一刻若条已收起会露出空底。专辑墙、在线音源与统计页共享主舞台且需要自动隐藏播放条，不在此列。
 function overlayOpen() {
-  return !!document.querySelector('.help-overlay.open, .stats-overlay.open');
+  return !!document.querySelector('.help-overlay.open');
 }
 
 export function showBar() {

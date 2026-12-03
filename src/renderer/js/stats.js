@@ -52,6 +52,7 @@ export function isStatsOpen() {
 export function openStats() {
   clearTimeout(closeCleanupTimer);
   closeCleanupTimer = null;
+  document.body.classList.add('stats-open');
   statsOverlay.classList.add('open');
   // 互斥:打开统计面板时收起两个抽屉及其他浮层
   playlistDrawer.classList.remove('open');
@@ -66,6 +67,7 @@ export function openStats() {
 
 export function closeStats() {
   statsRefreshSeq++;
+  document.body.classList.remove('stats-open');
   statsOverlay.classList.remove('open', 'playing');
   // 等 250ms 淡出结束后再清空封面引用与排行 DOM，避免收起瞬间闪烁同时释放位图/节点
   clearTimeout(closeCleanupTimer);

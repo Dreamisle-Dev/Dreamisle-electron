@@ -130,6 +130,10 @@ function setNavActive(panel) {
     if (active) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   });
+  for (const sec of SETTINGS_SECTIONS) {
+    const el = document.getElementById(sec.elId);
+    if (el) el.classList.toggle('active', sec.id === panel);
+  }
 }
 
 export function setSettingsStage(stage) {
@@ -146,18 +150,10 @@ export function setSettingsStage(stage) {
   }
 }
 
-function scrollToSettingsSection(panel, smooth = true) {
-  const entry = SETTINGS_SECTIONS.find((s) => s.id === panel);
-  const target = entry ? document.getElementById(entry.elId) : null;
-  if (!settingsScroll || !target) return;
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const useSmooth = smooth && !reduceMotion;
-  scrollSpyLockUntil = Date.now() + (useSmooth ? 520 : 80);
-  const top = target.offsetTop - 12;
-  settingsScroll.scrollTo({
-    top: Math.max(0, top),
-    behavior: useSmooth ? 'smooth' : 'instant',
-  });
+function scrollToSettingsSection(_panel, _smooth = false) {
+  if (!settingsScroll) return;
+  scrollSpyLockUntil = Date.now() + 80;
+  settingsScroll.scrollTop = 0;
 }
 
 function getSavedSettingsPanel() {
@@ -1022,35 +1018,12 @@ export function bindSettingsEvents() {
 
   fontSearchInput.addEventListener('input', () => renderFontOptions(fontSearchInput.value));
 
-  // 顶部锚点导航：平滑滚到对应分区并联动右侧舞台预览
+  // 左侧导航切换分区并联动右侧舞台预览
   document.querySelectorAll('.settings-nav-item').forEach((item) => {
     item.addEventListener('click', () => {
       activateSettingsPanel(item.dataset.section, { persist: true, scroll: true, syncStage: true });
     });
   });
-
-  // 单页滚动时自动高亮当前所在分区的锚点胶囊
-  if (settingsScroll) {
-    settingsScroll.addEventListener(
-      'scroll',
-      () => {
-        if (Date.now() < scrollSpyLockUntil) return;
-        const atBottom =
-          settingsScroll.scrollTop + settingsScroll.clientHeight >=
-          settingsScroll.scrollHeight - 12;
-        let activeId = atBottom ? 'plugins' : 'general';
-        if (!atBottom) {
-          const threshold = settingsScroll.scrollTop + 44;
-          for (const sec of SETTINGS_SECTIONS) {
-            const el = document.getElementById(sec.elId);
-            if (el && el.offsetTop <= threshold) activeId = sec.id;
-          }
-        }
-        setNavActive(activeId);
-      },
-      { passive: true }
-    );
-  }
 
   // 右侧舞台手动切换（活黑胶 / 歌词实景 / 声学曲线）
   if (settingsStageTabs) {
