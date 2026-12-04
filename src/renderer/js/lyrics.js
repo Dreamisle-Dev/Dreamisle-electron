@@ -477,14 +477,15 @@ export function syncLyrics(currentTime) {
     else stopKaraokeLoop();
 
     if (state.currentLyrics[activeIndex]) {
-      // 小窗只显示原文；桌面歌词第一行原文，第二行优先翻译、没有翻译时显示下一句
+      // 小窗只显示原文；桌面歌词第一行原文，第二行优先翻译、没有翻译时显示下一句；同时向插件桥接提供四行上下文
       const line = state.currentLyrics[activeIndex];
       const next = state.currentLyrics[activeIndex + 1];
       setMiniLyrics(activeIndex);
       pushDesktopLyrics(
         line.text || '',
         desktopSecondText(line, next),
-        line.text ? line.words || null : null
+        line.text ? line.words || null : null,
+        buildLyricContext(activeIndex)
       );
     }
   } else {
@@ -556,18 +557,38 @@ function desktopSecondText(line, next) {
   return translation || (next ? next.text || '' : '');
 }
 
-// 向主进程推送桌面歌词：当前行 + 第二行（双行模式用）+ 可选逐字时间信息，变化时才推送
-export function pushDesktopLyrics(text, secondText = '', words = null) {
+// 为插件桥接提供相邻行上下文
+function buildLyricContext(index) {
+  const list = state.currentLyrics || [];
+  const cur = index >= 0 ? list[index] : null;
+  return {
+    prevText: index > 0 ? list[index - 1]?.text || '' : '',
+    translation: cur && state.showLyricsTranslation ? cur.translation || '' : '',
+    nextText: index >= 0 ? list[index + 1]?.text || '' : '',
+    next2Text: index >= 0 ? list[index + 2]?.text || '' : '',
+  };
+}
+
+// 向主进程推送桌面歌词：当前行 + 第二行（双行模式用）+ 可选逐字时间信息与上下文，变化时才推送
+export function pushDesktopLyrics(text, secondText = '', words = null, context = null) {
   const normalizedWords = Array.isArray(words) && words.length > 0 ? words : null;
   const wordsKey = normalizedWords ? `${normalizedWords[0].time}:${normalizedWords.length}` : '';
   const songPath = state.songs[state.currentIndex]?.path || null;
-  const key = `${songPath || ''}\u0000${text}\u0000${secondText}\u0000${wordsKey}`;
+  const prevText = typeof context?.prevText === 'string' ? context.prevText : '';
+  const translation = typeof context?.translation === 'string' ? context.translation : '';
+  const nextText = typeof context?.nextText === 'string' ? context.nextText : '';
+  const next2Text = typeof context?.next2Text === 'string' ? context.next2Text : '';
+  const key = `${songPath || ''}\u0000${text}\u0000${secondText}\u0000${prevText}\u0000${translation}\u0000${nextText}\u0000${next2Text}\u0000${wordsKey}`;
   if (key === state.lastDesktopText) return;
   state.lastDesktopText = key;
   Promise.resolve(
     window.dreamApi.updateDesktopLyrics({
       text,
       secondText,
+      prevText,
+      translation,
+      nextText,
+      next2Text,
       words: normalizedWords,
       songPath,
     })
@@ -586,7 +607,8 @@ function pushCurrentDesktopLyrics() {
   pushDesktopLyrics(
     line.text || '',
     desktopSecondText(line, next),
-    line.text ? line.words || null : null
+    line.text ? line.words || null : null,
+    buildLyricContext(index)
   );
 }
 

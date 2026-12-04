@@ -1700,6 +1700,10 @@ export async function pluginAuthFormSubmit(pluginId, values) {
 let latestLyricState = {
   text: '',
   secondText: '',
+  prevText: '',
+  translation: '',
+  nextText: '',
+  next2Text: '',
   words: null,
   songPath: null,
   updatedAt: 0,
@@ -1863,6 +1867,10 @@ export function emitLifecycleTrackChange(track) {
     latestLyricState = {
       text: '',
       secondText: '',
+      prevText: '',
+      translation: '',
+      nextText: '',
+      next2Text: '',
       words: null,
       songPath: nextUri,
       updatedAt: Date.now(),
@@ -1886,6 +1894,10 @@ export function emitLifecycleLyricLine(payload) {
   const next = {
     text: typeof payload?.text === 'string' ? payload.text : '',
     secondText: typeof payload?.secondText === 'string' ? payload.secondText : '',
+    prevText: typeof payload?.prevText === 'string' ? payload.prevText : '',
+    translation: typeof payload?.translation === 'string' ? payload.translation : '',
+    nextText: typeof payload?.nextText === 'string' ? payload.nextText : '',
+    next2Text: typeof payload?.next2Text === 'string' ? payload.next2Text : '',
     words: Array.isArray(payload?.words) && payload.words.length > 0 ? payload.words : null,
     songPath: typeof payload?.songPath === 'string' ? payload.songPath : null,
     updatedAt: Date.now(),

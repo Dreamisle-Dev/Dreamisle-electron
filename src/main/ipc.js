@@ -520,12 +520,25 @@ export function registerIpcHandlers() {
   handleMainIpc('app:updateDesktopLyrics', (event, payload) => {
     const text = typeof payload === 'string' ? payload : payload?.text || '';
     const secondText = typeof payload === 'string' ? '' : payload?.secondText || '';
+    const prevText = typeof payload === 'string' ? '' : payload?.prevText || '';
+    const translation = typeof payload === 'string' ? '' : payload?.translation || '';
+    const nextText = typeof payload === 'string' ? '' : payload?.nextText || '';
+    const next2Text = typeof payload === 'string' ? '' : payload?.next2Text || '';
     const words = typeof payload === 'string' ? null : payload?.words || null;
     const songPath = typeof payload === 'string' ? null : payload?.songPath || null;
     setLyricsContent(text, secondText, words, songPath);
     // 菜单栏歌词复用桌面歌词的当前行文本，两者永远保持一致
     updateMenubarLyricsText(text);
-    emitLifecycleLyricLine({ text, secondText, words, songPath });
+    emitLifecycleLyricLine({
+      text,
+      secondText,
+      prevText,
+      translation,
+      nextText,
+      next2Text,
+      words,
+      songPath,
+    });
     return true;
   });
 
