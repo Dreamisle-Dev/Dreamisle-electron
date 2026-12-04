@@ -557,13 +557,13 @@ function desktopSecondText(line, next) {
   return translation || (next ? next.text || '' : '');
 }
 
-// 为插件桥接提供相邻行上下文
+// 为插件桥接提供相邻行上下文与原始译文（供外部 HUD 独立开关翻译）
 function buildLyricContext(index) {
   const list = state.currentLyrics || [];
   const cur = index >= 0 ? list[index] : null;
   return {
     prevText: index > 0 ? list[index - 1]?.text || '' : '',
-    translation: cur && state.showLyricsTranslation ? cur.translation || '' : '',
+    translation: cur?.translation || '',
     nextText: index >= 0 ? list[index + 1]?.text || '' : '',
     next2Text: index >= 0 ? list[index + 2]?.text || '' : '',
   };
