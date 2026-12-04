@@ -36,7 +36,11 @@ import {
   isAllowedSongIdSync,
   isSafeLocalPath,
 } from './security.js';
-import { pushLocaleToPlugins } from './plugins/plugin-manager.js';
+import {
+  emitLifecycleCover,
+  emitLifecycleLyricLine,
+  pushLocaleToPlugins,
+} from './plugins/plugin-manager.js';
 import {
   parseAudioFile,
   scanAllFolders,
@@ -368,6 +372,7 @@ export function registerIpcHandlers() {
     if (typeof cover === 'string' && cover.length > 0) {
       syncTaskbarLyricsCover(filePath, cover);
       updateTrayTrackCover(filePath, cover);
+      emitLifecycleCover(filePath, cover);
     }
     return cover;
   });
@@ -518,6 +523,7 @@ export function registerIpcHandlers() {
     setLyricsContent(text, secondText, words, songPath);
     // 菜单栏歌词复用桌面歌词的当前行文本，两者永远保持一致
     updateMenubarLyricsText(text);
+    emitLifecycleLyricLine({ text, secondText, words, songPath });
     return true;
   });
 

@@ -299,6 +299,8 @@ function buildContext() {
     },
     player: {
       getState: () => invokeHost('player.getState', {}),
+      getLyricState: () => invokeHost('player.getLyricState', {}),
+      getCoverPng: () => invokeHost('player.getCoverPng', {}),
       play: () => invokeHost('player.play', {}),
       pause: () => invokeHost('player.pause', {}),
       toggle: () => invokeHost('player.toggle', {}),
@@ -588,6 +590,18 @@ async function dispatchRpc(method, params, signal) {
     case 'lifecycle.onTrackError': {
       if (typeof plugin.lifecycle?.onTrackError === 'function') {
         await plugin.lifecycle.onTrackError(params);
+      }
+      return { ok: true };
+    }
+    case 'lifecycle.onLyricLine': {
+      if (typeof plugin.lifecycle?.onLyricLine === 'function') {
+        await plugin.lifecycle.onLyricLine(params);
+      }
+      return { ok: true };
+    }
+    case 'lifecycle.onCoverChange': {
+      if (typeof plugin.lifecycle?.onCoverChange === 'function') {
+        await plugin.lifecycle.onCoverChange(params);
       }
       return { ok: true };
     }

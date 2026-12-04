@@ -82,6 +82,8 @@ const HOST_RPC_PERMISSION = Object.freeze({
   'secrets.set': 'secrets',
   'secrets.delete': 'secrets',
   'player.getState': 'playerRead',
+  'player.getLyricState': 'playerRead',
+  'player.getCoverPng': 'playerRead',
   'queue.get': 'playerRead',
   'player.play': 'playerControl',
   'player.pause': 'playerControl',

@@ -1,6 +1,6 @@
 // 插件管理器（主进程单例）：扫描已安装插件、为每个已启用插件维护独立 utilityProcess、
 // 统一管理曲目快照、流解析缓存、封面下载、在线歌词及本地无歌词兜底缓存、以及播放生命周期派发。
-import { app } from 'electron';
+import { app, nativeImage } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -592,6 +592,12 @@ async function handlePluginHostRpc(pluginId, method, params) {
       bucket.eqPresets = next;
       notifyRendererContributionsChanged();
       return true;
+    }
+    case 'player.getLyricState': {
+      return { ...latestLyricState };
+    }
+    case 'player.getCoverPng': {
+      return { ...latestCoverPng };
     }
     case 'player.getState':
     case 'player.play':
@@ -1691,6 +1697,46 @@ export async function pluginAuthFormSubmit(pluginId, values) {
 
 // ── 播放生命周期钩子派发（非阻塞、单插件 3s 超时、静默容错） ──
 
+let latestLyricState = {
+  text: '',
+  secondText: '',
+  words: null,
+  songPath: null,
+  updatedAt: 0,
+};
+
+let latestCoverPng = {
+  songPath: null,
+  pngBase64: '',
+  width: 0,
+  height: 0,
+  updatedAt: 0,
+};
+
+const COVER_PNG_SIZE = 96;
+
+function toCoverPngBase64(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+  try {
+    let img = nativeImage.createFromDataURL(dataUrl);
+    if (!img || img.isEmpty()) return null;
+    const size = img.getSize();
+    if (size.width > COVER_PNG_SIZE || size.height > COVER_PNG_SIZE) {
+      img = img.resize({ width: COVER_PNG_SIZE, height: COVER_PNG_SIZE, quality: 'good' });
+    }
+    const png = img.toPNG();
+    if (!png || png.length === 0) return null;
+    const outSize = img.getSize();
+    return {
+      pngBase64: png.toString('base64'),
+      width: outSize.width,
+      height: outSize.height,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function dispatchLifecycle(method, payload) {
   for (const [pluginId, proc] of pluginProcesses) {
     const entry = installedPlugins.get(pluginId);
@@ -1701,11 +1747,58 @@ function dispatchLifecycle(method, payload) {
 }
 
 export function emitLifecycleTrackChange(track) {
+  const nextUri = track?.uri || null;
+  if (latestCoverPng.songPath !== nextUri) {
+    latestCoverPng = {
+      songPath: nextUri,
+      pngBase64: '',
+      width: 0,
+      height: 0,
+      updatedAt: Date.now(),
+    };
+  }
+  if (latestLyricState.songPath !== nextUri) {
+    latestLyricState = {
+      text: '',
+      secondText: '',
+      words: null,
+      songPath: nextUri,
+      updatedAt: Date.now(),
+    };
+  }
   dispatchLifecycle('lifecycle.onTrackChange', { track: track || null });
 }
 
 export function emitLifecyclePlaybackState(statePayload) {
   dispatchLifecycle('lifecycle.onPlaybackState', statePayload);
+}
+
+export function emitLifecycleLyricLine(payload) {
+  const next = {
+    text: typeof payload?.text === 'string' ? payload.text : '',
+    secondText: typeof payload?.secondText === 'string' ? payload.secondText : '',
+    words: Array.isArray(payload?.words) && payload.words.length > 0 ? payload.words : null,
+    songPath: typeof payload?.songPath === 'string' ? payload.songPath : null,
+    updatedAt: Date.now(),
+  };
+  latestLyricState = next;
+  dispatchLifecycle('lifecycle.onLyricLine', next);
+}
+
+export function emitLifecycleCover(songPath, coverDataUrl) {
+  const normalizedPath = typeof songPath === 'string' && songPath ? songPath : null;
+  if (!normalizedPath) return;
+  const converted = toCoverPngBase64(coverDataUrl);
+  if (!converted) return;
+  const next = {
+    songPath: normalizedPath,
+    pngBase64: converted.pngBase64,
+    width: converted.width,
+    height: converted.height,
+    updatedAt: Date.now(),
+  };
+  latestCoverPng = next;
+  dispatchLifecycle('lifecycle.onCoverChange', next);
 }
 
 export function emitLifecycleTrackComplete(payload) {
