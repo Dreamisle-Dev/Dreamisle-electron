@@ -597,7 +597,7 @@ async function handlePluginHostRpc(pluginId, method, params) {
       return { ...latestLyricState };
     }
     case 'player.getCoverPng': {
-      return { ...latestCoverPng };
+      return resolveCurrentCoverPng(pluginId);
     }
     case 'player.getState':
     case 'player.play':
@@ -1712,29 +1712,129 @@ let latestCoverPng = {
   height: 0,
   updatedAt: 0,
 };
+let latestTrackMeta = null;
+let coverResolveSeq = 0;
 
 const COVER_PNG_SIZE = 96;
+const VALID_DREAM_THUMB_RE = /^dream-thumb:\/\/cover\/([0-9a-f]{40}\.(?:jpg|jpeg|png|webp))$/i;
 
-function toCoverPngBase64(dataUrl) {
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+function encodeNativeImageToSquarePng(img) {
+  if (!img || img.isEmpty()) return null;
+  let working = img;
+  const size = working.getSize();
+  if (!size || size.width <= 0 || size.height <= 0) return null;
+  // 非正方形封面居中裁成正方形，避免在游戏内唱片/面板中拉伸变形
+  if (size.width !== size.height) {
+    const side = Math.min(size.width, size.height);
+    const x = Math.floor((size.width - side) / 2);
+    const y = Math.floor((size.height - side) / 2);
+    working = working.crop({ x, y, width: side, height: side });
+  }
+  const croppedSize = working.getSize();
+  if (croppedSize.width > COVER_PNG_SIZE || croppedSize.height > COVER_PNG_SIZE) {
+    working = working.resize({ width: COVER_PNG_SIZE, height: COVER_PNG_SIZE, quality: 'good' });
+  }
+  const png = working.toPNG();
+  if (!png || png.length === 0) return null;
+  const outSize = working.getSize();
+  return {
+    pngBase64: png.toString('base64'),
+    width: outSize.width,
+    height: outSize.height,
+  };
+}
+
+async function toCoverPngBase64(coverSource) {
+  if (!coverSource) return null;
   try {
-    let img = nativeImage.createFromDataURL(dataUrl);
-    if (!img || img.isEmpty()) return null;
-    const size = img.getSize();
-    if (size.width > COVER_PNG_SIZE || size.height > COVER_PNG_SIZE) {
-      img = img.resize({ width: COVER_PNG_SIZE, height: COVER_PNG_SIZE, quality: 'good' });
+    if (typeof coverSource === 'string') {
+      const thumbMatch = VALID_DREAM_THUMB_RE.exec(coverSource.trim());
+      if (thumbMatch) {
+        const diskPath = path.join(app.getPath('userData'), 'cover-thumbs', thumbMatch[1]);
+        const buf = await fs.readFile(diskPath);
+        if (!buf || buf.length === 0) return null;
+        return encodeNativeImageToSquarePng(nativeImage.createFromBuffer(buf));
+      }
+      if (coverSource.startsWith('data:image/')) {
+        return encodeNativeImageToSquarePng(nativeImage.createFromDataURL(coverSource));
+      }
+      return null;
     }
-    const png = img.toPNG();
-    if (!png || png.length === 0) return null;
-    const outSize = img.getSize();
-    return {
-      pngBase64: png.toString('base64'),
-      width: outSize.width,
-      height: outSize.height,
-    };
+    if (typeof coverSource === 'object' && coverSource.buffer) {
+      const buf = Buffer.isBuffer(coverSource.buffer)
+        ? coverSource.buffer
+        : Buffer.from(coverSource.buffer);
+      if (buf.length === 0) return null;
+      return encodeNativeImageToSquarePng(nativeImage.createFromBuffer(buf));
+    }
+    return null;
   } catch {
     return null;
   }
+}
+
+async function resolveCoverPngForTrack(songPath, songMeta = null, { broadcast = false } = {}) {
+  const normalizedPath = typeof songPath === 'string' && songPath ? songPath : null;
+  if (!normalizedPath) return null;
+  if (latestCoverPng.songPath === normalizedPath && latestCoverPng.pngBase64) {
+    return { ...latestCoverPng };
+  }
+  const seq = ++coverResolveSeq;
+  try {
+    const { readCover } = await import('../music-library.js');
+    const cover = await readCover(normalizedPath, getMusicFolders(), songMeta || null);
+    if (!cover) return null;
+    const converted = await toCoverPngBase64(cover);
+    if (!converted) return null;
+    // 若在异步读取期间已切到其它歌曲，丢弃过期封面
+    if (seq !== coverResolveSeq && latestTrackMeta?.uri && latestTrackMeta.uri !== normalizedPath) {
+      return null;
+    }
+    const next = {
+      songPath: normalizedPath,
+      pngBase64: converted.pngBase64,
+      width: converted.width,
+      height: converted.height,
+      updatedAt: Date.now(),
+    };
+    latestCoverPng = next;
+    if (broadcast) {
+      dispatchLifecycle('lifecycle.onCoverChange', next);
+    }
+    return { ...next };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCurrentCoverPng(pluginId) {
+  // 若已缓存当前曲目封面则直接返回
+  if (
+    latestCoverPng.pngBase64 &&
+    (!latestTrackMeta?.uri || latestCoverPng.songPath === latestTrackMeta.uri)
+  ) {
+    return { ...latestCoverPng };
+  }
+
+  let targetTrack = latestTrackMeta;
+  if (!targetTrack?.uri && pluginId) {
+    try {
+      const st = await execInRenderer(pluginId, 'player.getState', {});
+      if (st?.track?.uri) {
+        targetTrack = st.track;
+        latestTrackMeta = st.track;
+      }
+    } catch {}
+  }
+
+  if (targetTrack?.uri) {
+    const resolved = await resolveCoverPngForTrack(targetTrack.uri, targetTrack, {
+      broadcast: false,
+    });
+    if (resolved) return resolved;
+  }
+
+  return { ...latestCoverPng };
 }
 
 function dispatchLifecycle(method, payload) {
@@ -1748,6 +1848,8 @@ function dispatchLifecycle(method, payload) {
 
 export function emitLifecycleTrackChange(track) {
   const nextUri = track?.uri || null;
+  latestTrackMeta = track || null;
+  coverResolveSeq++;
   if (latestCoverPng.songPath !== nextUri) {
     latestCoverPng = {
       songPath: nextUri,
@@ -1767,9 +1869,16 @@ export function emitLifecycleTrackChange(track) {
     };
   }
   dispatchLifecycle('lifecycle.onTrackChange', { track: track || null });
+  // 主动按需加载当前曲目 96x96 PNG 封面，避免渲染进程命中 coverUrlCache 时不触发 app:getCover
+  if (nextUri && !latestCoverPng.pngBase64) {
+    void resolveCoverPngForTrack(nextUri, track, { broadcast: true });
+  }
 }
 
 export function emitLifecyclePlaybackState(statePayload) {
+  if (statePayload?.track?.uri) {
+    latestTrackMeta = statePayload.track;
+  }
   dispatchLifecycle('lifecycle.onPlaybackState', statePayload);
 }
 
@@ -1785,20 +1894,28 @@ export function emitLifecycleLyricLine(payload) {
   dispatchLifecycle('lifecycle.onLyricLine', next);
 }
 
-export function emitLifecycleCover(songPath, coverDataUrl) {
+export function emitLifecycleCover(songPath, coverSource) {
   const normalizedPath = typeof songPath === 'string' && songPath ? songPath : null;
-  if (!normalizedPath) return;
-  const converted = toCoverPngBase64(coverDataUrl);
-  if (!converted) return;
-  const next = {
-    songPath: normalizedPath,
-    pngBase64: converted.pngBase64,
-    width: converted.width,
-    height: converted.height,
-    updatedAt: Date.now(),
-  };
-  latestCoverPng = next;
-  dispatchLifecycle('lifecycle.onCoverChange', next);
+  if (!normalizedPath || !coverSource) return;
+  // 忽略相邻歌曲预取封面，避免覆盖当前正在播放歌曲的封面
+  if (latestTrackMeta?.uri && latestTrackMeta.uri !== normalizedPath) return;
+  if (latestCoverPng.songPath === normalizedPath && latestCoverPng.pngBase64) return;
+  const seq = ++coverResolveSeq;
+  void toCoverPngBase64(coverSource).then((converted) => {
+    if (!converted) return;
+    if (seq !== coverResolveSeq && latestTrackMeta?.uri && latestTrackMeta.uri !== normalizedPath) {
+      return;
+    }
+    const next = {
+      songPath: normalizedPath,
+      pngBase64: converted.pngBase64,
+      width: converted.width,
+      height: converted.height,
+      updatedAt: Date.now(),
+    };
+    latestCoverPng = next;
+    dispatchLifecycle('lifecycle.onCoverChange', next);
+  });
 }
 
 export function emitLifecycleTrackComplete(payload) {

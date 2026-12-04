@@ -373,6 +373,8 @@ export function registerIpcHandlers() {
       syncTaskbarLyricsCover(filePath, cover);
       updateTrayTrackCover(filePath, cover);
       emitLifecycleCover(filePath, cover);
+    } else if (cover && typeof cover === 'object' && cover.buffer) {
+      emitLifecycleCover(filePath, cover);
     }
     return cover;
   });

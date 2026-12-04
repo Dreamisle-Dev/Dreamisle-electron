@@ -86,10 +86,16 @@ async function executeHostAction(pluginId, method, params = {}) {
   switch (method) {
     case 'player.getState': {
       const current = state.songs[state.currentIndex] || null;
+      const effectiveDuration =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : Number.isFinite(current?.duration) && current.duration > 0
+            ? current.duration
+            : 0;
       return {
         playing: !audio.paused,
         currentTimeSec: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
-        durationSec: Number.isFinite(audio.duration) ? audio.duration : 0,
+        durationSec: effectiveDuration,
         volume: audio.volume,
         playMode: PLAY_MODE_NAMES[state.playMode] || 'loop',
         currentIndex: state.currentIndex,
@@ -128,18 +134,25 @@ async function executeHostAction(pluginId, method, params = {}) {
     }
     case 'player.seek': {
       const target = Number(params.seconds);
-      if (
-        Number.isFinite(target) &&
-        target >= 0 &&
-        Number.isFinite(audio.duration) &&
-        audio.duration > 0
-      ) {
-        const clamped = Math.min(audio.duration, Math.max(0, target));
-        audio.currentTime = clamped;
-        updateProgressStyle((clamped / audio.duration) * 100);
+      const current = state.songs[state.currentIndex] || null;
+      const effectiveDuration =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : Number.isFinite(current?.duration) && current.duration > 0
+            ? current.duration
+            : 0;
+      if (Number.isFinite(target) && target >= 0 && effectiveDuration > 0) {
+        const clamped = Math.min(effectiveDuration, Math.max(0, target));
+        if (!audio.src || audio.readyState === 0) {
+          resumeOrPlayCurrent({ seekToSec: clamped });
+        } else {
+          audio.currentTime = clamped;
+        }
+        updateProgressStyle((clamped / effectiveDuration) * 100);
         if (currentTimeEl) currentTimeEl.innerText = formatTime(clamped);
         syncLyrics(clamped);
         pushTaskbarPlayback(true);
+        saveStateOnChange();
       }
       return true;
     }
