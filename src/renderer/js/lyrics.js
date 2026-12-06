@@ -410,11 +410,18 @@ export function renderLyricsToDom() {
 
     // 重渲染后恢复当前播放行的高亮(翻译开关切换会触发重渲染,currentLineIndex 未变)
     if (!isStatic && state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
-      state.lyricDoms[state.currentLineIndex].classList.add('active');
-      setupLineMarquee(state.lyricDoms[state.currentLineIndex]);
+      const activeEl = state.lyricDoms[state.currentLineIndex];
+      activeEl.classList.add('active');
+      setupLineMarquee(activeEl);
       refreshActiveWordRefs();
       syncActiveLineWords(audio.currentTime);
       startKaraokeLoop();
+      // innerHTML = '' 会把 scrollTop 归零；行号没变时 syncLyrics 会提前 return，
+      // 所以这里必须主动把当前行滚回视口中央。
+      if (!state.isUserScrolling) {
+        lyricsScroll.scrollTop =
+          activeEl.offsetTop - lyricsContainer.clientHeight / 2 + activeEl.clientHeight / 2;
+      }
     }
     applyBlurGradient(); // 重渲染后模糊梯度也要补一遍（开关翻译会走到这里）
   } else {
