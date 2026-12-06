@@ -211,7 +211,9 @@ export class PluginProcess {
         });
       } catch (err) {
         this.setStatus('crashed', err.message);
-        finish(err);
+        // fork 同步失败时 Promise 的赋值还没完成；推迟到微任务再 finish，
+        // 否则 finish 里清掉的 startPromise 会被外层赋值重新写回一个已拒绝的 Promise。
+        queueMicrotask(() => finish(err));
         return;
       }
 
@@ -331,14 +333,20 @@ export class PluginProcess {
         }
       });
 
-      child.postMessage({
-        type: 'init',
-        pluginId: this.manifest.id,
-        entryPath: this.entryPath,
-        manifest: this.manifest,
-        locale: this.getLocale(),
-        config: this.getConfig(),
-      });
+      try {
+        child.postMessage({
+          type: 'init',
+          pluginId: this.manifest.id,
+          entryPath: this.entryPath,
+          manifest: this.manifest,
+          locale: this.getLocale(),
+          config: this.getConfig(),
+        });
+      } catch (err) {
+        const message = err?.message || 'Failed to initialize plugin process';
+        this.killNow('crashed', message);
+        queueMicrotask(() => finish(err instanceof Error ? err : new Error(message)));
+      }
     });
 
     return this.startPromise;
