@@ -413,6 +413,8 @@ function applyQueueSongs(
     if (lyricsScroll) {
       lyricsScroll.innerHTML = `<p class="lyric-line placeholder">${escapeHtml(t('lyrics.noLyrics'))}</p>`;
     }
+    // 空队列时 applyActiveSort 会提前 return，必须显式刷新虚拟列表，清掉残留行
+    initVirtualList(searchInput.value.trim());
   }
 
   if (state.activeQueue.type === 'custom') {
@@ -731,6 +733,18 @@ export function applyPlaylistFromMain(playlist) {
     typeof state.activeQueue.key === 'string' &&
     state.activeQueue.key.startsWith('plugin:')
   ) {
+    return;
+  }
+  // 用户歌单队列不因本地文件夹增删而重建；歌单内容由 playlists 模块和 prune 维护
+  if (state.activeQueue.type === 'playlist') return;
+  // 手动排序队列：只剔除已从曲库消失的本地歌曲，保留在线插件曲目与用户顺序
+  if (state.activeQueue.type === 'custom') {
+    const valid = new Set(playlist.map((s) => s.path));
+    setQueue(
+      state.songs.filter((song) => song.path.startsWith('dream-track://') || valid.has(song.path)),
+      state.activeQueue,
+      { syncMissingCurrent: true }
+    );
     return;
   }
   // 文件夹视图中增删文件夹/重新扫描后，继续停留在这个文件夹（含子文件夹）
