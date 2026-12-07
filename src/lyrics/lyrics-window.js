@@ -28,9 +28,18 @@ function windowHeight() {
   return lines === 2 ? WINDOW_HEIGHT_DOUBLE : WINDOW_HEIGHT;
 }
 
+function sendToLyricsWindow(channel, payload) {
+  if (!isLyricsWindowVisible()) return;
+  try {
+    lyricsWindow.webContents.send(channel, payload);
+  } catch {
+    // 渲染进程刚崩溃时 webContents 可能已不可用；崩溃处理会负责销毁重建
+  }
+}
+
 function sendStyle() {
   if (isLyricsWindowVisible()) {
-    lyricsWindow.webContents.send('lyrics:style', {
+    sendToLyricsWindow('lyrics:style', {
       ...lastStyle,
       lines,
       performance: getPerformanceMode(),
@@ -76,7 +85,7 @@ export function setLyricsContent(text, secondText = '', words = null, songPath =
   lastWords = sanitizeWords(words);
   lastSongPath = typeof songPath === 'string' ? songPath : null;
   if (isLyricsWindowVisible()) {
-    lyricsWindow.webContents.send('lyrics:text', {
+    sendToLyricsWindow('lyrics:text', {
       text: lastText,
       secondText: lastSecondText,
       words: lastWords,
@@ -88,7 +97,7 @@ export function setLyricsContent(text, secondText = '', words = null, songPath =
 export function setDesktopLyricsPlayback(playback) {
   lastPlayback = playback && typeof playback === 'object' ? playback : null;
   if (isLyricsWindowVisible()) {
-    lyricsWindow.webContents.send('lyrics:playback', lastPlayback);
+    sendToLyricsWindow('lyrics:playback', lastPlayback);
   }
 }
 
@@ -124,7 +133,7 @@ export function setLyricsLang(lang) {
   if (lang !== 'zh-CN' && lang !== 'en') return;
   lastLang = lang;
   if (isLyricsWindowVisible()) {
-    lyricsWindow.webContents.send('lyrics:lang', lang);
+    sendToLyricsWindow('lyrics:lang', lang);
   }
 }
 
@@ -236,17 +245,39 @@ function createLyricsWindow() {
 
   lyricsWindow.loadFile(lyricsHtmlPath);
 
+  // 渲染进程崩溃或页面加载失败时窗口会变成透明空白、还保持置顶；
+  // 直接销毁并置空，用户可用热键/设置重新打开。不自动重建，避免崩溃循环。
+  const handleWindowFailure = (reason) => {
+    console.warn('[Dreamisle] desktop lyrics window failed:', reason);
+    if (!isLyricsWindowVisible()) return;
+    clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = null;
+    lyricsWindow.destroy();
+    lyricsWindow = null;
+  };
+  lyricsWindow.webContents.on('render-process-gone', (_event, details) => {
+    handleWindowFailure(`renderer gone: ${details?.reason || 'unknown'}`);
+  });
+  lyricsWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame) {
+        handleWindowFailure(`load failed: ${errorCode} ${errorDescription || ''}`.trim());
+      }
+    }
+  );
+
   lyricsWindow.webContents.on('did-finish-load', () => {
-    lyricsWindow.webContents.send('lyrics:lang', lastLang);
+    sendToLyricsWindow('lyrics:lang', lastLang);
     sendStyle();
-    lyricsWindow.webContents.send('lyrics:text', {
+    sendToLyricsWindow('lyrics:text', {
       text: lastText,
       secondText: lastSecondText,
       words: lastWords,
       songPath: lastSongPath,
     });
     if (lastPlayback) {
-      lyricsWindow.webContents.send('lyrics:playback', lastPlayback);
+      sendToLyricsWindow('lyrics:playback', lastPlayback);
     }
     lyricsWindow.showInactive(); // 显示但不获取焦点
   });
