@@ -21,16 +21,20 @@ body {
   transform: translate3d(0, 0, 0);
 }
 
-/* 光场：1100×1100 方形，scale(2.6) 后旋转，看不到旋转边界。
-   色斑淡出用 rgb(from C r g b / 0) 而非 transparent —— 后者等于 rgba(0,0,0,0)，
-   会淡向透明黑，每个斑边缘多一圈脏边、四个叠起来整体发闷。 */
+/*
+  * 光场：1100×1100 方形，scale(2.6) 后旋转，看不到旋转边界。
+  * 色斑淡出用 rgb(from C r g b / 0) 而非 transparent —— 后者等于 rgba(0,0,0,0)，
+  * 会淡向透明黑，每个斑边缘多一圈脏边、四个叠起来整体发闷。
+*/
 .light-field {
   position: absolute;
   top: 50%;
   left: 50%;
-  /* 尺寸跟着视口走，不用固定 px：色斑要飘出屏幕外才不会露边，
-     写死 1400px 的话 2560 宽的窗口四角就是空的。vmax 保证任何窗口比例下
-     容器都大于视口，四个斑的构图也按比例缩放，不随窗口大小变形。 */
+  /*
+    * 尺寸跟着视口走，不用固定 px：色斑要飘出屏幕外才不会露边，
+    * 写死 1400px 的话 2560 宽的窗口四角就是空的。vmax 保证任何窗口比例下
+    * 容器都大于视口，四个斑的构图也按比例缩放，不随窗口大小变形。
+  */
   width: 150vmax;
   height: 150vmax;
   margin: -75vmax 0 0 -75vmax;
@@ -39,8 +43,10 @@ body {
   transition: translate 0.7s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 四个色斑各占一个元素：同一元素的多层 background 只能整块一起 rotate，转起来像一整块盘子。
-   模糊挂在每个色斑自己身上而不是父级 —— 父级加 filter 会把整块合成结果每帧重新栅格化。 */
+/*
+  * 四个色斑各占一个元素：同一元素的多层 background 只能整块一起 rotate，转起来像一整块盘子。
+  * 模糊挂在每个色斑自己身上而不是父级 —— 父级加 filter 会把整块合成结果每帧重新栅格化。
+*/
 .blob {
   position: absolute;
   width: 88%;
@@ -76,9 +82,11 @@ body {
   animation: blobDriftD 15s ease-in-out infinite;
 }
 
-/* 四条路径的周期互质（18/13/23/15 秒），且每段用 ease-in-out 而不是 linear，
-   所以它们既不会同步，也不会看起来在循环。线段本身是不对称的 —— 这正是
-   「不规则」的来源：如果四段位移对称，看久了还是会露出周期。 */
+/*
+  * 四条路径的周期互质（18/13/23/15 秒），且每段用 ease-in-out 而不是 linear，
+  * 所以它们既不会同步，也不会看起来在循环。线段本身是不对称的 —— 这正是
+  * 「不规则」的来源：如果四段位移对称，看久了还是会露出周期。
+*/
 @keyframes blobDriftA {
   0%,
   100% {
@@ -154,8 +162,10 @@ body {
   background: radial-gradient(ellipse at 40% 46%, var(--veil1), var(--veil2));
 }
 
-/* 噪点抖动：暗色大面积渐变在 8-bit sRGB 下会出同心色带，叠一层极淡噪点把台阶打散。
-   频率必须够高（1.9）才不会被看成颗粒；只降不透明度不改频率 = 淡而可见的沙点，更难忍。 */
+/*
+  * 噪点抖动：暗色大面积渐变在 8-bit sRGB 下会出同心色带，叠一层极淡噪点把台阶打散。
+  * 频率必须够高（1.9）才不会被看成颗粒；只降不透明度不改频率 = 淡而可见的沙点，更难忍。
+*/
 .noise-overlay {
   position: absolute;
   inset: 0;
@@ -174,12 +184,16 @@ body {
   flex-direction: row;
 }
 
-/* 黑胶：从上方和右侧出框，位置与尺寸全乘 --u（方形、宽高同源，两种窗口比例下相对位置一致）。
-   旋转加在容器上而不是 .cover-disc —— 圆标和中心孔是盘面的兄弟节点。 */
+/*
+  * 黑胶：从上方和右侧出框，位置与尺寸全乘 --u（方形、宽高同源，两种窗口比例下相对位置一致）。
+  * 旋转加在容器上而不是 .cover-disc —— 圆标和中心孔是盘面的兄弟节点。
+*/
 .album-art-container {
   position: absolute;
-  /* left 是解出来的、不是随手填的数：让「圆标到窗口上边」= 「圆标到窗口右边」，
-   top 取 -260 时 left = (100vw-32)/u - 740（1200 宽下即 1012）。改 top 必须重解。 */
+  /*
+    * left 是解出来的、不是随手填的数：让「圆标到窗口上边」= 「圆标到窗口右边」，
+    * top 取 -260 时 left = (100vw-32)/u - 740（1200 宽下即 1012）。改 top 必须重解。
+  */
   left: calc(1012 * var(--u));
   top: calc(-260 * var(--u));
   width: calc(1000 * var(--u));
@@ -190,8 +204,10 @@ body {
   -webkit-app-region: no-drag;
 }
 
-/* 播放时转、暂停停转、切歌重置（动画在元素重建/切换时会自然重头开始）。
-   playback.js 把 playing 类加在元素自身，不是 body。 */
+/*
+  * 播放时转、暂停停转、切歌重置（动画在元素重建/切换时会自然重头开始）。
+  * playback.js 把 playing 类加在元素自身，不是 body。
+*/
 .album-art-container.playing {
   animation-play-state: running;
 }
@@ -219,8 +235,10 @@ body {
     inset 0 0 70px rgba(0, 0, 0, 0.4);
 }
 
-/* 反光是唱片上唯一不对称的东西。没有它，「盘在转」这个事实肉眼看不出来
-   —— 纹路是径向对称的，转与不转长得一样。 */
+/*
+  * 反光是唱片上唯一不对称的东西。没有它，「盘在转」这个事实肉眼看不出来
+  * —— 纹路是径向对称的，转与不转长得一样。
+*/
 .cover-disc::after {
   content: '';
   position: absolute;
@@ -237,8 +255,10 @@ body {
   );
 }
 
-/* 边缘反光：暗色下黑盘会融进深背景（盘面 #1d1927 vs 背景约 #150b1a，亮度几乎相同），
-   靠这圈交代轮廓。用户明确拒绝用外发光衬托。 */
+/*
+  * 边缘反光：暗色下黑盘会融进深背景（盘面 #1d1927 vs 背景约 #150b1a，亮度几乎相同），
+  * 靠这圈交代轮廓。用户明确拒绝用外发光衬托。
+*/
 .cover-disc::before {
   content: '';
   position: absolute;
@@ -295,13 +315,17 @@ body.hide-vinyl-hole .disc-hole {
   display: none;
 }
 
-/* 歌词区：绝对定位在窗口左侧（不再占右半屏），px 全是设计单位。
-   高度用 bottom 锚定而不是固定值 —— 传输条 130px 固定、不随 --u 缩放，而设计稿里的 852
-   是按条高也缩放算的，用 bottom 避开这个基准冲突。 */
+/*
+  * 歌词区：绝对定位在窗口左侧（不再占右半屏），px 全是设计单位。
+  * 高度用 bottom 锚定而不是固定值 —— 传输条 130px 固定、不随 --u 缩放，而设计稿里的 852
+  * 是按条高也缩放算的，用 bottom 避开这个基准冲突。
+*/
 .lyrics-container {
   position: absolute;
-  /* 左右各留 20px 给模糊的光晕：文字位置不变，只是把裁剪盒向外扩，
-     避免第一/最后一个字的光晕在容器边缘被硬切。 */
+  /*
+    * 左右各留 20px 给模糊的光晕：文字位置不变，只是把裁剪盒向外扩，
+    * 避免第一/最后一个字的光晕在容器边缘被硬切。
+  */
   left: calc(92 * var(--u) - 20px);
   top: calc(34 * var(--u));
   bottom: 160px;
@@ -322,8 +346,10 @@ body.settings-open .lyric-translation-toggle {
   pointer-events: none;
 }
 
-/* top 取 128 是为了让歌词垂直居中：容器相对 .app-container 定位，而它从标题栏下方
-   开始（32px），窗口坐标下的上边距 = 32 + top；要它等于 bottom 的 160，top 只能是 128。 */
+/*
+  * top 取 128 是为了让歌词垂直居中：容器相对 .app-container 定位，而它从标题栏下方
+  * 开始（32px），窗口坐标下的上边距 = 32 + top；要它等于 bottom 的 160，top 只能是 128。
+*/
 body.bar-hidden .lyrics-container {
   top: calc(160px - 32px);
 }
@@ -331,20 +357,26 @@ body.bar-hidden .lyrics-container {
 .lyrics-scroll {
   height: 100%;
   box-sizing: border-box;
-  /* 上下留出超过 12% 渐隐遮罩的安全留白，避免首行和末行被边缘遮罩淡出裁切；
-     左右留出与容器相同的 20px，让首字/末字的光晕有地方可以散开 */
+  /*
+    * 上下留出超过 12% 渐隐遮罩的安全留白，避免首行和末行被边缘遮罩淡出裁切；
+    * 左右留出与容器相同的 20px，让首字/末字的光晕有地方可以散开
+  */
   padding: clamp(72px, 16vh, 240px) 20px;
   display: flex;
   flex-direction: column;
-  /* safe center：内容溢出时退回 start。普通 center 会让溢出的 flex 列两端都够不着，
-     滚不到第一行。 */
+  /*
+    * safe center：内容溢出时退回 start。普通 center 会让溢出的 flex 列两端都够不着，
+    * 滚不到第一行。
+  */
   justify-content: safe center;
   gap: calc(26 * var(--u));
   overflow-y: auto;
   scrollbar-width: none;
   scroll-behavior: smooth;
-  /* 上下渐隐：容器是 overflow:hidden 的，滚到边缘的模糊行会被硬边切断。
-     用遮罩让上下两端淡出，避免出现一条突兀的横切线。 */
+  /*
+    * 上下渐隐：容器是 overflow:hidden 的，滚到边缘的模糊行会被硬边切断。
+    * 用遮罩让上下两端淡出，避免出现一条突兀的横切线。
+  */
   --lyrics-fade: linear-gradient(to bottom, transparent 0, #000 12%, #000 88%, transparent 100%);
   -webkit-mask-image: var(--lyrics-fade);
   -webkit-mask-repeat: no-repeat;
@@ -358,25 +390,31 @@ body.bar-hidden .lyrics-container {
   display: none;
 }
 
-/* 一行 = 原文 + 可选译文：内部间距 5、行间 26，靠间距差把「原文+译文」读成一个整体。
-   非当前行模糊、当前行清晰 —— 分层靠清晰度而非只靠颜色；模糊值不随 --u 缩放。 */
+/*
+  * 一行 = 原文 + 可选译文：内部间距 5、行间 26，靠间距差把「原文+译文」读成一个整体。
+  * 非当前行模糊、当前行清晰 —— 分层靠清晰度而非只靠颜色；模糊值不随 --u 缩放。
+*/
 .lyric-line {
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  /* 必须锁死 flex-shrink：父级是纵向 flex，行数一多（38 行 × ~40px 远超容器高）
-     每一行会被压缩到不足 1px，再被 overflow:hidden 裁掉 —— 表现为歌词整块消失。 */
+  /*
+    * 必须锁死 flex-shrink：父级是纵向 flex，行数一多（38 行 × ~40px 远超容器高）
+    * 每一行会被压缩到不足 1px，再被 overflow:hidden 裁掉 —— 表现为歌词整块消失。
+  */
   flex-shrink: 0;
   gap: calc(5 * var(--u));
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  /* 渐变：离当前播放行越远，越糊、也越暗。两个量一起衰减 ——
-     只糊不暗的话远处的行会「糊在原地」，像一块污渍而不是退到背景里。
-     距离算不了纯 CSS 表达式，由 lyrics.js 的 applyLineDepth() 写进自定义属性；
-     默认值（1.2px / 1）是 JS 还没跑到时的兜底（静态歌词等）。 */
+  /*
+    * 渐变：离当前播放行越远，越糊、也越暗。两个量一起衰减 ——
+    * 只糊不暗的话远处的行会「糊在原地」，像一块污渍而不是退到背景里。
+    * 距离算不了纯 CSS 表达式，由 lyrics.js 的 applyLineDepth() 写进自定义属性；
+    * 默认值（1.2px / 1）是 JS 还没跑到时的兜底（静态歌词等）。
+  */
   filter: blur(var(--lyric-blur, 1.2px));
   opacity: var(--lyric-dim, 1);
   transition:
@@ -399,8 +437,10 @@ body.bar-hidden .lyrics-container {
   color: var(--lyric-4);
 }
 
-/* 当前行：靠字号和颜色分层，不用 transform 缩放（会破坏左对齐基线），也不加 text-shadow。
-   原版是中心缩放，这里是左对齐，缩放会让每行文字左右横跳，所以改用字号差。 */
+/*
+  * 当前行：靠字号和颜色分层，不用 transform 缩放（会破坏左对齐基线），也不加 text-shadow。
+  * 原版是中心缩放，这里是左对齐，缩放会让每行文字左右横跳，所以改用字号差。
+*/
 .lyric-line.active .lyric-text {
   font-size: calc(36 * var(--u));
   font-weight: 600;
@@ -472,9 +512,11 @@ body.bar-hidden .lyrics-container {
   filter: blur(0);
 }
 
-/* 「译」开关：整个界面最右侧，右边距与传输条上的 3:40 对齐（同为 26px）。
-   bottom 而不是 top：传输条高 130px 是固定值，按钮要贴着条的上方，
-   用 top + 设计单位会算进传输条里被盖住。整首歌无翻译行时由 JS 整个隐藏。 */
+/*
+  * 「译」开关：整个界面最右侧，右边距与传输条上的 3:40 对齐（同为 26px）。
+  * bottom 而不是 top：传输条高 130px 是固定值，按钮要贴着条的上方，
+  * 用 top + 设计单位会算进传输条里被盖住。整首歌无翻译行时由 JS 整个隐藏。
+*/
 .lyric-translation-toggle {
   position: fixed;
   right: 26px;
@@ -527,16 +569,20 @@ body.bar-hidden .lyrics-container {
     opacity 0.22s ease;
 }
 
-/* 自动隐藏：整条往下滑出视口。用 translateY 而不是改 height ——
-   改 height 会触发内部控件重排，滑出过程中按钮会抖。 */
+/*
+  * 自动隐藏：整条往下滑出视口。用 translateY 而不是改 height ——
+  * 改 height 会触发内部控件重排，滑出过程中按钮会抖。
+*/
 body.bar-hidden .player-bar {
   transform: translateY(100%);
   opacity: 0;
   pointer-events: none;
 }
 
-/* 常驻提示线（3px）。只在条收起时出现：条在的时候它自己就是线索。
-   位置贴窗口最下沿 —— 条就是从这里滑走的。 */
+/*
+  * 常驻提示线（3px）。只在条收起时出现：条在的时候它自己就是线索。
+  * 位置贴窗口最下沿 —— 条就是从这里滑走的。
+*/
 .bar-hint {
   position: absolute;
   left: 0;
@@ -576,8 +622,10 @@ body.bar-hidden .lyric-translation-toggle {
   right: 26px;
 }
 
-/* 进度可视化：已播放段是频谱，未播放段一条暗线，交界处是播放头。
-   支持悬停时间/歌词预览、按住拖动预览与松手提交跳转。 */
+/*
+  * 进度可视化：已播放段是频谱，未播放段一条暗线，交界处是播放头。
+  * 支持悬停时间/歌词预览、按住拖动预览与松手提交跳转。
+*/
 .viz-wrap {
   position: absolute;
   /* 固定值：两端要给 2:25 / 3:40 留位（时间在 left/right 26px，宽约 35px） */
@@ -617,8 +665,10 @@ body.bar-hidden .lyric-translation-toggle {
   color: var(--ink1);
 }
 
-/* 波形绘制在单块 canvas 上（见 visualizer.js 顶部注释）。
-   用透明背景、按满宽绘制，超出播放进度段的部分由 .viz-bars 的 overflow 裁掉。 */
+/*
+  * 波形绘制在单块 canvas 上（见 visualizer.js 顶部注释）。
+  * 用透明背景、按满宽绘制，超出播放进度段的部分由 .viz-bars 的 overflow 裁掉。
+*/
 .viz-bars canvas {
   position: absolute;
   left: 0;
@@ -626,11 +676,13 @@ body.bar-hidden .lyric-translation-toggle {
   display: block;
 }
 
-/* 暂停时那一排竖条要「回归进度条本身」。
-   光把条收到底线不够：160 根 3px 宽、间距 6.5px，收平了是一条**虚线**，看上去
-   还是一排点。所以暂停时 canvas 直接清空，改由这里画一条实线。
-   .viz-bars 的宽度就是播放进度（updateProgressStyle 写的），所以实线天然只覆盖
-   已播放段，和 .viz-rest 那条暗线接成一条完整的进度条。 */
+/*
+  * 暂停时那一排竖条要「回归进度条本身」。
+  * 光把条收到底线不够：160 根 3px 宽、间距 6.5px，收平了是一条**虚线**，看上去
+  * 还是一排点。所以暂停时 canvas 直接清空，改由这里画一条实线。
+  * .viz-bars 的宽度就是播放进度（updateProgressStyle 写的），所以实线天然只覆盖
+  * 已播放段，和 .viz-rest 那条暗线接成一条完整的进度条。
+*/
 .viz-bars::after {
   content: '';
   position: absolute;
@@ -766,8 +818,10 @@ body.performance-mode .viz-tooltip {
   background: var(--base);
 }
 
-/* 条内歌曲信息全部用固定 px，不乘 --u：内部间距若跟着缩放，缩略图 left 会缩而 width
-   写死，窗口一窄标题就落进缩略图里。 */
+/*
+  * 条内歌曲信息全部用固定 px，不乘 --u：内部间距若跟着缩放，缩略图 left 会缩而 width
+  * 写死，窗口一窄标题就落进缩略图里。
+*/
 .bar-thumb {
   position: absolute;
   left: 26px;
@@ -803,8 +857,10 @@ body.performance-mode .viz-tooltip {
   text-overflow: ellipsis;
 }
 
-/* 专辑名：只有小窗模式显示（见下方的 body.mini-mode 覆盖）。
-   主窗口那条传输条放不下第三行，所以这里默认收起来。 */
+/*
+  * 专辑名：只有小窗模式显示（见下方的 body.mini-mode 覆盖）。
+  * 主窗口那条传输条放不下第三行，所以这里默认收起来。
+*/
 .bar-album {
   display: none;
 }
@@ -940,9 +996,11 @@ body.performance-mode .ctrl-play.is-buffering {
   transform: translate(-50%, -50%) scale(1.05);
 }
 
-/* 全局轻提示必须 fixed 脱离文档流：body 是 flex column，留在流内会永久占掉底部一行、
-   把 .app-container 顶上去。隐藏用 visibility 而非只靠 opacity —— opacity:0 的元素还在
-   无障碍树里，且能被 Tab 聚焦、被划选。 */
+/*
+  * 全局轻提示必须 fixed 脱离文档流：body 是 flex column，留在流内会永久占掉底部一行、
+  * 把 .app-container 顶上去。隐藏用 visibility 而非只靠 opacity —— opacity:0 的元素还在
+  * 无障碍树里，且能被 Tab 聚焦、被划选。
+*/
 .sync-toast {
   position: fixed;
   left: 50%;
@@ -967,8 +1025,10 @@ body.performance-mode .ctrl-play.is-buffering {
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  /* visibility 是离散动画：淡出时它会撑到过渡结束才翻转成 hidden，
-     所以视觉上仍是完整淡出，不会提前消失 */
+  /*
+    * visibility 是离散动画：淡出时它会撑到过渡结束才翻转成 hidden，
+    * 所以视觉上仍是完整淡出，不会提前消失
+  */
   transition:
     opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1),
     transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
@@ -1207,9 +1267,11 @@ body.performance-mode .playlists-song-item.locate-flash {
   font-weight: 600;
 }
 
-/* 列表与字母索引并排：索引贴在抽屉里侧、不随列表滚动。
-   min-height: 0 是必须的 —— flex 子项默认 min-height:auto，
-   会让里面 .playlist-list 的 overflow 失效、列表撑破抽屉。 */
+/*
+  * 列表与字母索引并排：索引贴在抽屉里侧、不随列表滚动。
+  * min-height: 0 是必须的 —— flex 子项默认 min-height:auto，
+  * 会让里面 .playlist-list 的 overflow 失效、列表撑破抽屉。
+*/
 .playlist-body {
   flex: 1;
   min-height: 0;
@@ -1270,9 +1332,11 @@ body.performance-mode .playlists-song-item.locate-flash {
   position: relative;
 }
 
-/* ⚠️ 行高 62px 是硬约束：state.js 的 ITEM_HEIGHT = 62，虚拟列表靠 translateY(i*62) 定位、
-   spacer 高度 = length*62。改这里必须同步改常量和公式，否则整个列表错位。
-   （top 由 JS 内联设置，这里不写。） */
+/*
+  * ⚠️ 行高 62px 是硬约束：state.js 的 ITEM_HEIGHT = 62，虚拟列表靠 translateY(i*62) 定位、
+  * spacer 高度 = length*62。改这里必须同步改常量和公式，否则整个列表错位。
+  * （top 由 JS 内联设置，这里不写。）
+*/
 .playlist-item {
   position: absolute;
   left: 0;
@@ -1380,11 +1444,13 @@ body.performance-mode .playlists-song-item.locate-flash {
   border-color: var(--panel-border);
 }
 
-/* ══ 小窗模式（横排紧凑）══
-   窗口固定 300×340（见 main/window.js）：封面收成 92px 圆角方图放左上，右侧三行
-   （歌名/歌手/专辑）；下面依次是两行歌词、进度条+时间、控制键。
-   主界面专属元素（歌词列、频谱、封面小图、模式键、播放列表键）全收掉。
-   这里复用的仍是主窗口那套节点，只改坐标 —— 只有 .bar-album 是小窗专属。 */
+/*
+  * ══ 小窗模式（横排紧凑）══
+  * 窗口固定 300×340（见 main/window.js）：封面收成 92px 圆角方图放左上，右侧三行
+  * （歌名/歌手/专辑）；下面依次是两行歌词、进度条+时间、控制键。
+  * 主界面专属元素（歌词列、频谱、封面小图、模式键、播放列表键）全收掉。
+  * 这里复用的仍是主窗口那套节点，只改坐标 —— 只有 .bar-album 是小窗专属。
+*/
 body.mini-mode .lyrics-container,
 body.mini-mode .lyric-translation-toggle,
 body.mini-mode .viz-wrap,
@@ -1400,8 +1466,10 @@ body.mini-mode .playlists-drawer {
   display: none !important;
 }
 
-/* 标题栏在小窗里被收掉了，拖拽区没了 —— 整块背景补上，控制键再挖掉，
-   否则小窗只能靠快捷键挪，鼠标拖不动。 */
+/*
+  * 标题栏在小窗里被收掉了，拖拽区没了 —— 整块背景补上，控制键再挖掉，
+  * 否则小窗只能靠快捷键挪，鼠标拖不动。
+*/
 body.mini-mode .app-container {
   -webkit-app-region: drag;
 }
@@ -1409,8 +1477,10 @@ body.mini-mode .bar-controls {
   -webkit-app-region: no-drag;
 }
 
-/* 封面：主窗口是一张会转的黑胶，小窗里收成一张圆角方图。
-   方图转起来很怪，所以旋转动画一并停掉。 */
+/*
+  * 封面：主窗口是一张会转的黑胶，小窗里收成一张圆角方图。
+  * 方图转起来很怪，所以旋转动画一并停掉。
+*/
 body.mini-mode .album-art-container {
   left: 20px;
   top: 24px;
@@ -1435,8 +1505,10 @@ body.mini-mode .default-cover {
     0 6px 18px var(--shade-2),
     inset 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
-/* 无封面时的音符图标：内联的 80px 和 0.1 透明度都是按主窗口那张大唱片定的，
-   缩进 92px 的小方图里要跟着缩、还要提亮，否则基本看不见。 */
+/*
+  * 无封面时的音符图标：内联的 80px 和 0.1 透明度都是按主窗口那张大唱片定的，
+  * 缩进 92px 的小方图里要跟着缩、还要提亮，否则基本看不见。
+*/
 body.mini-mode .default-cover svg {
   width: 34px;
   height: 34px;
@@ -1473,11 +1545,13 @@ body.mini-mode .bar-album {
   text-overflow: ellipsis;
 }
 
-/* 传输条在小窗里没有底色也没有描边，只当定位容器用。
-   注意要铺满整窗（top:0 + bottom:0）：它平时是贴在窗口底部的 130px 条，
-   子元素若按窗口坐标写 top 就会整体下移一个条高 —— 之前歌名/歌手/专辑
-   正是因此跑到 y≈288，和控制键叠在一起、专辑还掉出了窗口。
-   铺满之后，子元素的 top/bottom 都直接是窗口坐标，不会再错。 */
+/*
+  * 传输条在小窗里没有底色也没有描边，只当定位容器用。
+  * 注意要铺满整窗（top:0 + bottom:0）：它平时是贴在窗口底部的 130px 条，
+  * 子元素若按窗口坐标写 top 就会整体下移一个条高 —— 之前歌名/歌手/专辑
+  * 正是因此跑到 y≈288，和控制键叠在一起、专辑还掉出了窗口。
+  * 铺满之后，子元素的 top/bottom 都直接是窗口坐标，不会再错。
+*/
 body.mini-mode .player-bar {
   top: 0;
   height: auto;
@@ -1492,8 +1566,10 @@ body.mini-mode .bar-controls {
   gap: 26px;
 }
 
-/* 主区那条频谱换成一根 5px 圆角进度条，两端配时间。
-   进度由 --progress-ratio 驱动（theme.js 的 updateProgressStyle），不用额外接线。 */
+/*
+  * 主区那条频谱换成一根 5px 圆角进度条，两端配时间。
+  * 进度由 --progress-ratio 驱动（theme.js 的 updateProgressStyle），不用额外接线。
+*/
 body.mini-mode .mini-progress {
   display: block;
   position: absolute;
@@ -1580,9 +1656,11 @@ body.mini-mode .bar-time.right {
   -webkit-app-region: no-drag; /* 按钮区域不能拖动 */
 }
 
-/* 右上角三键在主界面/设置/统计/帮助下都叠在深色黑胶盘面上，浅色主题沿用深墨 --chrome
-   会与 #292532 盘面融为一体导致看不见；黑胶可见时强制使用高对比亮色图标与亮色悬停态，
-   仅在黑胶隐藏（专辑墙）时恢复跟随当前主题的 --chrome。 */
+/*
+  * 右上角三键在主界面/设置/统计/帮助下都叠在深色黑胶盘面上，浅色主题沿用深墨 --chrome
+  * 会与 #292532 盘面融为一体导致看不见；黑胶可见时强制使用高对比亮色图标与亮色悬停态，
+  * 仅在黑胶隐藏（专辑墙）时恢复跟随当前主题的 --chrome。
+*/
 body:not(.albums-open) .titlebar-controls {
   color: rgba(255, 255, 255, 0.86);
 }
@@ -1684,11 +1762,13 @@ body.is-fullscreen .playlists-detail-header {
   display: none; /* 普通模式下默认隐藏 */
 }
 
-/* 小窗里封面下方的四行原文歌词：上一句 / 当前句 / 后两句。
-   主界面那套「当前行加大加粗、其余变暗」的层次照搬，但有两处不照搬：
-   1) 去掉 blur(1.2px) —— 压在 13px 的字上糊成一团，读不了；
-   2) 尺寸用固定 px 而不是 --u —— 300px 窗口里 36*u 只有 6px。
-   位置写死在小窗坐标系里（窗口固定 300×340，封面 bottom = 24 + 92 = 116）。 */
+/*
+  * 小窗里封面下方的四行原文歌词：上一句 / 当前句 / 后两句。
+  * 主界面那套「当前行加大加粗、其余变暗」的层次照搬，但有两处不照搬：
+  * 1) 去掉 blur(1.2px) —— 压在 13px 的字上糊成一团，读不了；
+  * 2) 尺寸用固定 px 而不是 --u —— 300px 窗口里 36*u 只有 6px。
+  * 位置写死在小窗坐标系里（窗口固定 300×340，封面 bottom = 24 + 92 = 116）。
+*/
 body.mini-mode .mini-lyrics {
   display: block;
   position: absolute;
@@ -1704,9 +1784,11 @@ body.mini-mode .mini-lyrics {
   transition: opacity 0.11s ease;
 }
 body.mini-mode .mini-lyrics.swapping {
-  /* 只压暗、不淡到 0。淡到全透明时四行歌词一起空掉再回来，
-     读起来就是「换句时闪一下」——整块消失比换字本身显眼得多。
-     0.35 足够把换字藏在暗处，同时块始终在。 */
+  /*
+    * 只压暗、不淡到 0。淡到全透明时四行歌词一起空掉再回来，
+    * 读起来就是「换句时闪一下」——整块消失比换字本身显眼得多。
+    * 0.35 足够把换字藏在暗处，同时块始终在。
+  */
   opacity: 0.35;
 }
 body.mini-mode .mini-lyric {
@@ -1714,9 +1796,11 @@ body.mini-mode .mini-lyric {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ink2);
-  /* 渐变：离当前句越远越糊、也越暗（同主界面，值由 writeMiniLyrics 写进变量）。
-     四行距离只有 0/1/2，所以实际取值是 0/0.35/0.70 与 1/0.88/0.76。
-     这里的底色本来就用 --ink2 压过一道，所以再叠亮度会偏暗 —— 是有意的。 */
+  /*
+    * 渐变：离当前句越远越糊、也越暗（同主界面，值由 writeMiniLyrics 写进变量）。
+    * 四行距离只有 0/1/2，所以实际取值是 0/0.35/0.70 与 1/0.88/0.76。
+    * 这里的底色本来就用 --ink2 压过一道，所以再叠亮度会偏暗 —— 是有意的。
+  */
   filter: blur(var(--lyric-blur, 0px));
   opacity: var(--lyric-dim, 1);
   transition:
@@ -3134,8 +3218,10 @@ kbd {
   font-weight: 600;
 }
 
-/* 详情行结构改成「标题一行 + 歌手一行」（与队列行同构），
-   所以这两个不再是并排的 flex 项，而是 .item-meta 里的两个块。 */
+/*
+  * 详情行结构改成「标题一行 + 歌手一行」（与队列行同构），
+  * 所以这两个不再是并排的 flex 项，而是 .item-meta 里的两个块。
+*/
 .playlists-song-title {
   font-size: 14px;
   line-height: 1.25;
@@ -3797,9 +3883,11 @@ body.is-fullscreen .stats-header {
   }
 }
 
-/* ══ 性能模式 ══
-   面向集成显卡/旧设备：砍掉持续重绘的合成开销，布局和交互不变。
-   由设置里的「性能模式」开关切 body.performance-mode，切换即时生效。 */
+/*
+  * ══ 性能模式 ══
+  * 面向集成显卡/旧设备：砍掉持续重绘的合成开销，布局和交互不变。
+  * 由设置里的「性能模式」开关切 body.performance-mode，切换即时生效。
+*/
 body.performance-mode .light-field {
   /* 鼠标跟随会持续移动四张大色斑，进而让压在它们上面的毛玻璃每帧重新取样 */
   translate: 0 0 !important;
@@ -3807,8 +3895,10 @@ body.performance-mode .light-field {
 }
 
 body.performance-mode .blob {
-  /* 70px blur 让每个色斑各占一张大纹理；改成不带滤镜的扁平渐变色斑。
-     位置、颜色不变，只是边缘从「模糊光晕」变成柔和的径向渐变。 */
+  /*
+    * 70px blur 让每个色斑各占一张大纹理；改成不带滤镜的扁平渐变色斑。
+    * 位置、颜色不变，只是边缘从「模糊光晕」变成柔和的径向渐变。
+  */
   filter: none;
   animation: none !important;
   will-change: auto;
@@ -3845,9 +3935,11 @@ body.performance-mode .lyric-line {
     opacity 0.2s ease;
 }
 
-/* 大面积毛玻璃：播放条、左右抽屉、设置/帮助浮层。
-   去掉 backdrop-filter 的同时必须换成实底，否则文字会直接压在封面和色斑上。
-   统计页已改为全画布无框排版（同专辑墙/在线音源），保持透明底即可。 */
+/*
+  * 大面积毛玻璃：播放条、左右抽屉、设置/帮助浮层。
+  * 去掉 backdrop-filter 的同时必须换成实底，否则文字会直接压在封面和色斑上。
+  * 统计页已改为全画布无框排版（同专辑墙/在线音源），保持透明底即可。
+*/
 body.performance-mode .player-bar,
 body.performance-mode .playlist-drawer,
 body.performance-mode .playlists-drawer,
@@ -3863,9 +3955,11 @@ body.performance-mode .stats-card {
   background: transparent;
 }
 
-/* 小窗模式的传输条铺满整窗，封面和四行歌词都在它下面；性能模式给播放条加的
-   实色底会把它们整块盖住，这里必须还原成透明（mini-mode 的布局规则在文件更早处，
-   同特异度会被上面的 background: var(--base) 覆盖，所以再加上 .mini-mode 提高特异度）。 */
+/*
+  * 小窗模式的传输条铺满整窗，封面和四行歌词都在它下面；性能模式给播放条加的
+  * 实色底会把它们整块盖住，这里必须还原成透明（mini-mode 的布局规则在文件更早处，
+  * 同特异度会被上面的 background: var(--base) 覆盖，所以再加上 .mini-mode 提高特异度）。
+*/
 body.performance-mode.mini-mode .player-bar {
   background: none;
 }

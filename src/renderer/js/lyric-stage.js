@@ -824,9 +824,7 @@ function syncActiveLineProgress(lines, liveIndex, timeMs) {
   activeNode.el.style.setProperty('--line-progress', progress.toFixed(4));
 }
 
-/* =====================================================================
-   占星钟模式：60fps 临界阻尼弹簧连续径向滚动引擎
-   ===================================================================== */
+// 占星钟模式：60fps 临界阻尼弹簧连续径向滚动引擎
 function getPairStepDeg(idxA, idxB, centerFloat) {
   const mA = lineMetrics.get(idxA);
   const mB = lineMetrics.get(idxB);
@@ -981,9 +979,7 @@ function updateClockModeFrame(timeMs, nowMs, { immediate = false } = {}) {
   syncActiveLineProgress(lines, liveIndex, timeMs);
 }
 
-/* =====================================================================
-   云阶模式：动态高度无重叠阶梯排布 + 宽屏右侧「将至」列
-   ===================================================================== */
+// 云阶模式：动态高度无重叠阶梯排布 + 宽屏右侧「将至」列
 function applyLadderNodeLayout(node, offset, yPx, isActive, isPreview = false) {
   node.el.style.setProperty('--offset', String(offset));
   node.el.style.setProperty('--abs-offset', String(Math.abs(offset)));

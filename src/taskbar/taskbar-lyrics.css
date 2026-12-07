@@ -1,5 +1,7 @@
-/* 任务栏歌词条：窗口本身透明，只绘制文字。
-   字体大小按 48 CSS px 的任务栏高度设计；颜色跟随任务栏明暗。 */
+/*
+  * 任务栏歌词条：窗口本身透明，只绘制文字。
+  * 字体大小按 48 CSS px 的任务栏高度设计；颜色跟随任务栏明暗。
+*/
 html,
 body {
   width: 100%;
@@ -20,8 +22,10 @@ body {
   cursor: default;
 }
 
-/* 浅色任务栏：深色文字 + 白色柔光；深色任务栏反之。
-   次要文字的不透明度包含在颜色里，不要再叠加 #translation 的 opacity。 */
+/*
+  * 浅色任务栏：深色文字 + 白色柔光；深色任务栏反之。
+  * 次要文字的不透明度包含在颜色里，不要再叠加 #translation 的 opacity。
+*/
 body.light {
   --line-color: #101010;
   --secondary-color: rgba(16, 16, 16, 0.68);
@@ -34,8 +38,10 @@ body.dark {
   --text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
 }
 
-/* 左侧封面 + 右侧两行文字，整体在窗口内垂直居中；左右 12px 内边距与主进程的
-   WINDOW_PADDING_CSS 对应。封面占满任务栏高度减 12px，文字列左对齐。 */
+/*
+  * 左侧封面 + 右侧两行文字，整体在窗口内垂直居中；左右 12px 内边距与主进程的
+  * WINDOW_PADDING_CSS 对应。封面占满任务栏高度减 12px，文字列左对齐。
+*/
 #strip {
   display: flex;
   flex-direction: row;
@@ -69,8 +75,10 @@ body.dark {
   gap: 2px;
   min-width: 0;
   max-width: 100%;
-  /* 跑马灯用 transform 左移长行；文字列没有自己的裁剪盒时，长行会滑出
-     文字列、压到左侧封面上。裁剪只作用在文字列内部，封面是兄弟节点不受影响。 */
+  /*
+    * 跑马灯用 transform 左移长行；文字列没有自己的裁剪盒时，长行会滑出
+    * 文字列、压到左侧封面上。裁剪只作用在文字列内部，封面是兄弟节点不受影响。
+  */
   overflow: hidden;
 }
 
@@ -151,8 +159,10 @@ body.vertical .lyric-word.sweeping {
   display: none;
 }
 
-/* 长行跑马灯：两端各停 0.8s（渲染进程会按实际时长动态覆盖 keyframes 百分比），
-   速度约 45px/s。 */
+/*
+  * 长行跑马灯：两端各停 0.8s（渲染进程会按实际时长动态覆盖 keyframes 百分比），
+  * 速度约 45px/s。
+*/
 #line.marquee {
   animation: taskbar-marquee var(--marquee-duration, 6s) linear infinite;
   will-change: transform;

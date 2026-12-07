@@ -1,16 +1,16 @@
 [submodule "packages/lyrics-without-credits"]
-	path = packages/lyrics-without-credits
-	url = https://github.com/Dreameisle-Dev/lyrics-without-credits.git
-	branch = main
+  path = packages/lyrics-without-credits
+  url = https://github.com/Dreameisle-Dev/lyrics-without-credits.git
+  branch = main
 [submodule "packages/universal-lyric-parser"]
-	path = packages/universal-lyric-parser
-	url = https://github.com/Dreameisle-Dev/universal-lyric-parser.git
-	branch = main
+  path = packages/universal-lyric-parser
+  url = https://github.com/Dreameisle-Dev/universal-lyric-parser.git
+  branch = main
 [submodule "packages/electron-taskbar-widget"]
-	path = packages/electron-taskbar-widget
-	url = https://github.com/Dreameisle-Dev/electron-taskbar-widget.git
-	branch = main
+  path = packages/electron-taskbar-widget
+  url = https://github.com/Dreameisle-Dev/electron-taskbar-widget.git
+  branch = main
 [submodule "packages/dreamisle-plugin-sdk"]
-	path = packages/dreamisle-plugin-sdk
-	url = https://github.com/Dreameisle-Dev/dreamisle-plugin-sdk.git
-	branch = main
+  path = packages/dreamisle-plugin-sdk
+  url = https://github.com/Dreameisle-Dev/dreamisle-plugin-sdk.git
+  branch = main
