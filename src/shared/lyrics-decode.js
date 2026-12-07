@@ -474,6 +474,20 @@ function decodeWithFallback(bytes) {
   return { text: stripLeadingBom(bestText), encoding: bestEncoding, score: bestScore };
 }
 
+// 统计非严格 UTF-8 解码结果里的替换符与有效非 ASCII 字符数量：
+// 近似合法的 UTF-8（仅有少量截断/坏字节）会保留大量有效中文/日文/韩文，
+// 而 GBK/Big5/Windows-1252 字节流按 UTF-8 解码时通常只会得到大量 U+FFFD。
+function utf8LooseQualityStats(text) {
+  let replacements = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffd) replacements++;
+    else if (code >= 0x80) nonAscii++;
+  }
+  return { replacements, nonAscii };
+}
+
 /**
  * 将原始字节数组按最可信的编码解码为歌词文本，并自动剔除 BOM。
  * @param {Buffer|Uint8Array|ArrayBuffer|number[]} input
@@ -516,6 +530,23 @@ export function decodeLyricsBuffer(input) {
       return stripLeadingBom(strictUtf8.decode(bytes));
     } catch {
       // 非 UTF-8，进入多编码候选评分
+    }
+  }
+
+  // 3.5 近似合法 UTF-8：个别截断/坏字节不应让整篇歌词被 GB18030/Big5 重新解码。
+  // 同时要求存在足量有效非 ASCII 字符，避免把“长 ASCII + 少量 Latin-1 重音”
+  // 误判成 UTF-8——那种情况交给 windows-1252 候选更准确。
+  const looseUtf8 = getDecoder('utf-8', false);
+  if (looseUtf8) {
+    const text = stripLeadingBom(looseUtf8.decode(bytes));
+    const { replacements, nonAscii } = utf8LooseQualityStats(text);
+    if (
+      replacements > 0 &&
+      replacements <= 5 &&
+      nonAscii >= 8 &&
+      replacements <= Math.max(1, Math.floor(nonAscii * 0.05))
+    ) {
+      return text;
     }
   }
 
