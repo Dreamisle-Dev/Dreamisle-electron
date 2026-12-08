@@ -440,13 +440,26 @@ export function getLyricPreviewAt(timeSec) {
 }
 
 export function syncLyrics(currentTime) {
-  if (
-    !state.currentLyrics.length ||
-    state.currentLyrics[0].isStatic ||
-    state.lyricDoms.length === 0
-  ) {
+  if (!state.currentLyrics.length || state.lyricDoms.length === 0) {
     setMiniLyrics();
     pushDesktopLyrics('');
+    return;
+  }
+
+  // 静态歌词没有时间轴：桌面歌词展示开头两行，而不是一直显示“暂无歌词”
+  if (state.currentLyrics[0].isStatic) {
+    const first = state.currentLyrics[0];
+    const second = state.currentLyrics[1];
+    if (state.currentLineIndex !== 0) {
+      state.currentLineIndex = 0;
+      setMiniLyrics(0);
+    }
+    pushDesktopLyrics(
+      first.text || first.translation || '',
+      desktopSecondText(first, second),
+      first.text ? first.words || null : null,
+      buildLyricContext(0)
+    );
     return;
   }
 
@@ -604,6 +617,17 @@ export function pushDesktopLyrics(text, secondText = '', words = null, context =
 
 // 翻译开关变化后立即重推当前行，让桌面歌词第二行同步切换
 function pushCurrentDesktopLyrics() {
+  // 静态歌词没有时间轴：与 syncLyrics 保持一致，推送开头两行
+  const staticLine = state.currentLyrics[0]?.isStatic ? state.currentLyrics[0] : null;
+  if (staticLine) {
+    pushDesktopLyrics(
+      staticLine.text || staticLine.translation || '',
+      desktopSecondText(staticLine, state.currentLyrics[1]),
+      null,
+      buildLyricContext(0)
+    );
+    return;
+  }
   const index = state.currentLineIndex;
   const line = index >= 0 ? state.currentLyrics[index] : null;
   if (!line) {
