@@ -1,5 +1,7 @@
-/* F6 云阶歌词舞台（与 Dreamisle 主界面共享 .ambient-bg 环境光场、底部 .player-bar 与原生翻译开关）
-   色彩、字阶、描边与动效全部遵循 tokens.css 设计令牌，确保浅色 / 暗色 / 性能模式风格完全一致。 */
+/*
+  * F6 云阶歌词舞台（与 Dreamisle 主界面共享 .ambient-bg 环境光场、底部 .player-bar 与原生翻译开关）
+  * 色彩、字阶、描边与动效全部遵循 tokens.css 设计令牌，确保浅色 / 暗色 / 性能模式风格完全一致。
+*/
 
 body.lyric-stage-open .album-art-container,
 body.lyric-stage-open .lyrics-container {

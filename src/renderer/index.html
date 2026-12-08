@@ -1,7 +1,9 @@
 <!doctype html>
-<!-- 主题不在这里定死：主进程建窗口前先设好 nativeTheme.themeSource，
-     渲染进程启动时再按已存设置挂 .theme-light / .theme-dark（见 theme.js 的 applyThemeMode）。
-     都不挂就是跟随系统。 -->
+<!--
+  主题不在这里定死：主进程建窗口前先设好 nativeTheme.themeSource，
+  渲染进程启动时再按已存设置挂 .theme-light / .theme-dark（见 theme.js 的 applyThemeMode）。
+  都不挂就是跟随系统。
+-->
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
@@ -154,9 +156,11 @@
     </div>
 
     <div class="app-container">
-      <!-- 黑胶：从上方和右侧出框，窗口外不渲染（父级 overflow:hidden）。
-           注意旋转加在 .album-art-container 上而不是 .cover-disc —— 圆标和中心孔
-           是盘面的兄弟节点，只转盘面会变成「盘在转但封面钉住」。 -->
+      <!--
+        黑胶：从上方和右侧出框，窗口外不渲染（父级 overflow:hidden）。
+        注意旋转加在 .album-art-container 上而不是 .cover-disc —— 圆标和中心孔
+        是盘面的兄弟节点，只转盘面会变成「盘在转但封面钉住」。 --
+      -->
       <div class="album-art-container" id="coverContainer">
         <div class="cover-disc"></div>
         <img id="coverImg" class="cover-img" alt="" style="display: none" />
@@ -180,8 +184,10 @@
         <div id="volumeHud" class="volume-hud">VOL 50%</div>
       </div>
 
-      <!-- 小窗歌词：四行，当前句固定在第 2 行（上一句 / 当前句 / 后两句）。
-           只显示原文，不含翻译，与桌面歌词一致 -->
+      <!--
+        小窗歌词：四行，当前句固定在第 2 行（上一句 / 当前句 / 后两句）。
+        只显示原文，不含翻译，与桌面歌词一致
+      -->
       <div class="mini-lyrics" id="miniLyricsBox">
         <div class="mini-lyric" id="miniLyricPrev"></div>
         <div class="mini-lyric now" id="miniLyricNow"></div>
