@@ -35,6 +35,7 @@ import {
   isAllowedAudioPathSync,
   isAllowedSongIdSync,
   isSafeLocalPath,
+  isWithinBaseDir,
 } from './security.js';
 import {
   emitLifecycleCover,
@@ -43,7 +44,6 @@ import {
 } from './plugins/plugin-manager.js';
 import {
   parseAudioFile,
-  scanAllFolders,
   collectDiskPaths,
   readCover,
   readCoverThumbnail,
@@ -170,23 +170,47 @@ async function buildSettingsSnapshot({ checkFolders = true } = {}) {
   };
 }
 
+// 扫描文件夹并解析元数据；根目录不可访问或部分子目录读取失败时，
+// 保留旧缓存中属于这些根的条目，避免一次不完整扫描被后续 prune 当成“已删除”。
+async function buildPlaylistFromDisk(folders, previousPlaylist = []) {
+  const { paths, incompleteRoots } = await collectDiskPaths(folders);
+  const seen = new Set(paths.map((p) => (process.platform === 'win32' ? p.toLowerCase() : p)));
+  const playlist = [];
+  for (const p of paths) playlist.push(await parseAudioFile(p));
+  if (incompleteRoots.length === 0) return { playlist, incompleteRoots };
+
+  const previous = Array.isArray(previousPlaylist) ? previousPlaylist : [];
+  const retained = previous.filter(
+    (song) =>
+      song &&
+      typeof song.path === 'string' &&
+      !seen.has(process.platform === 'win32' ? song.path.toLowerCase() : song.path) &&
+      incompleteRoots.some((root) => isWithinBaseDir(root, song.path))
+  );
+  return { playlist: playlist.concat(retained), incompleteRoots };
+}
+
 async function loadSavedMusicList() {
   // 优先从本地 Store 获取已缓存的列表;旧版缓存(缺音质规格字段)需重扫迁移一次
-  const cached = store.get('cachedPlaylist');
-  if (cached && cached.length > 0 && !hasLegacyMetadata(cached)) {
+  const rawCached = store.get('cachedPlaylist');
+  const cached = (Array.isArray(rawCached) ? rawCached : []).filter(
+    (song) => song && typeof song.path === 'string'
+  );
+  if (cached.length > 0 && !hasLegacyMetadata(cached)) {
+    if (cached.length !== rawCached.length) store.set('cachedPlaylist', cached);
     refreshPlaylistsMetadata(); // 歌单快照可能仍是旧数据(曲库已迁移),启动时尝试回填
     return cached;
   }
 
   const folders = getMusicFolders();
-  if (folders.length === 0) return cached || [];
+  if (folders.length === 0) return cached;
   try {
-    const playlist = await scanAllFolders(folders);
+    const { playlist } = await buildPlaylistFromDisk(folders, cached);
     store.set('cachedPlaylist', playlist);
     refreshPlaylistsMetadata(); // 曲库迁移后同步回填歌单快照
     return playlist;
   } catch (e) {
-    return cached || [];
+    return cached;
   }
 }
 
@@ -251,9 +275,10 @@ export function registerIpcHandlers() {
     }
 
     const gen = ++syncGeneration; // 作废进行中的自动同步与过期扫描
+    const previous = store.get('cachedPlaylist');
     const next = [...folders, folderPath];
     store.set('musicFolders', next);
-    const playlist = await scanAllFolders(next);
+    const { playlist } = await buildPlaylistFromDisk(next, previous);
     if (gen !== syncGeneration) {
       return { playlist: store.get('cachedPlaylist') || [], duplicate: false };
     }
@@ -264,18 +289,21 @@ export function registerIpcHandlers() {
   handleMainIpc('folders:remove', async (event, folderPath) => {
     if (typeof folderPath !== 'string') return { playlist: store.get('cachedPlaylist') || [] };
     const gen = ++syncGeneration;
+    const previous = store.get('cachedPlaylist');
     const next =
       process.platform === 'win32'
         ? getMusicFolders().filter((p) => p.toLowerCase() !== folderPath.toLowerCase())
         : getMusicFolders().filter((p) => p !== folderPath);
     store.set('musicFolders', next);
-    const playlist = next.length > 0 ? await scanAllFolders(next) : [];
+    // 剩余根目录暂时不可访问时，buildPlaylistFromDisk 会保留旧缓存中属于这些根的条目，
+    // 避免删除文件夹的同步顺带把这块曲库的统计清空；等根目录恢复后的下一次完整扫描再决定增删。
+    const { playlist, incompleteRoots } = await buildPlaylistFromDisk(next, previous);
     if (gen !== syncGeneration) {
       return { playlist: store.get('cachedPlaylist') || [] };
     }
     store.set('cachedPlaylist', playlist);
     pruneStatsForLibrary(playlist.map((s) => s.path));
-    return { playlist };
+    return { playlist, incompleteRoots: incompleteRoots.length };
   });
 
   // 启动一次性聚合拉取：把原先渲染进程 5 轮串行 IPC（settings/music/playlists/queue/playbackState）
@@ -340,16 +368,25 @@ export function registerIpcHandlers() {
       const folders = getMusicFolders();
       if (folders.length === 0) return null;
 
-      const diskPaths = await collectDiskPaths(folders);
+      const { paths: diskPaths, incompleteRoots } = await collectDiskPaths(folders);
       const uniquePaths = [...new Set(diskPaths)];
 
-      const cached = store.get('cachedPlaylist') || [];
-      const { added, removed } = diffPlaylistPaths(
+      const rawCached = store.get('cachedPlaylist');
+      const cached = (Array.isArray(rawCached) ? rawCached : []).filter(
+        (song) => song && typeof song.path === 'string'
+      );
+      const diff = diffPlaylistPaths(
         cached.map((s) => s.path),
         uniquePaths
       );
+      const added = diff.added;
+      // 根目录不可访问或扫描中部分子目录读取失败时，不能把该根下的缓存条目当成“已删除”：
+      // 外接盘未挂载/网络盘断开只应跳过本次同步，否则会连带清空统计与歌单。
+      const removed = diff.removed.filter(
+        (songPath) => !incompleteRoots.some((root) => isWithinBaseDir(root, songPath))
+      );
       if (added.length === 0 && removed.length === 0)
-        return { added: 0, removed: 0, playlist: cached };
+        return { added: 0, removed: 0, playlist: cached, incompleteRoots: incompleteRoots.length };
       if (gen !== syncGeneration) return null; // 扫描期间用户修改了文件夹列表
 
       const newEntries = [];
@@ -359,7 +396,12 @@ export function registerIpcHandlers() {
       const playlist = applySyncToPlaylist(cached, newEntries, removed);
       store.set('cachedPlaylist', playlist);
       if (removed.length > 0) pruneStatsForLibrary(playlist.map((s) => s.path));
-      return { added: added.length, removed: removed.length, playlist };
+      return {
+        added: added.length,
+        removed: removed.length,
+        playlist,
+        incompleteRoots: incompleteRoots.length,
+      };
     })().finally(() => {
       if (syncFolderInFlight === run) syncFolderInFlight = null;
     });

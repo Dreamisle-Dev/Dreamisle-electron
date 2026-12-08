@@ -130,7 +130,7 @@ export function isSafeLocalPath(targetPath) {
   return path.isAbsolute(targetPath);
 }
 
-function isWithinBaseDir(baseDir, candidate) {
+export function isWithinBaseDir(baseDir, candidate) {
   const baseNorm = normalizePathForCompare(baseDir);
   const targetNorm = normalizePathForCompare(candidate);
   const rel = path.relative(baseNorm, targetNorm);
