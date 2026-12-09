@@ -72,7 +72,7 @@ import {
 import { showSyncToast } from './helpers.js';
 import { applyPlaylistFromMain } from './playlist.js';
 import { syncLibrary } from './library-sync.js';
-import { renderPlaylistsList } from './playlists.js';
+import { prunePlaylistsFromLibrary, renderPlaylistsList } from './playlists.js';
 import { closeAlbums, closeLyricStage, closeOnlineExplore, closeStats } from './lazy-overlays.js';
 import { closePluginDetail } from './plugin-bridge.js';
 import { applyThemeMode } from './theme.js';
@@ -571,6 +571,12 @@ export async function handleRemoveFolder(folderPath, btn = null) {
     const res = await window.dreamApi.removeFolder(folderPath);
     if (res && res.playlist) {
       applyPlaylistFromMain(res.playlist);
+      // 删除文件夹后歌单里可能残留该目录下的失效歌曲，立即清理一次
+      try {
+        await prunePlaylistsFromLibrary();
+      } catch (err) {
+        console.warn('[Dreamisle] failed to prune playlists after removing folder', err);
+      }
     }
     renderPlaylistsList(); // 同上
     await refreshSettingsUi();
