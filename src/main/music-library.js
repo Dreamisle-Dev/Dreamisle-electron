@@ -228,20 +228,21 @@ function normalizeScanPathKey(filePath) {
   return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
 }
 
-async function scanDirectory(dirPath, out = []) {
+async function scanDirectory(dirPath, out = [], errors = null) {
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        await scanDirectory(fullPath, out);
+        await scanDirectory(fullPath, out, errors);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (AUDIO_EXTENSIONS.includes(ext)) out.push(fullPath);
       }
     }
   } catch (err) {
-    console.error('Scan Error:', err);
+    if (Array.isArray(errors)) errors.push({ dirPath, error: err });
+    else console.error('Scan Error:', err);
   }
   return out;
 }
@@ -302,17 +303,23 @@ export async function scanAllFolders(folderPaths) {
   return playlist;
 }
 
-// 收集所有文件夹下的磁盘文件路径：已删除的文件夹跳过
+// 收集所有文件夹下的磁盘文件路径：已删除的文件夹跳过。
+// 返回 paths 与 incompleteRoots：根目录不可访问，或扫描过程中有子目录读取失败时，
+// 该根目录会被标记为不完整，调用方必须保留它已有的缓存条目。
 export async function collectDiskPaths(folderPaths) {
   const seen = new Set();
   const diskPaths = [];
+  const incompleteRoots = new Set();
   for (const folderPath of folderPaths) {
     try {
       await fs.access(folderPath);
     } catch (e) {
+      incompleteRoots.add(folderPath);
       continue;
-    } // 已删除的文件夹跳过
-    const files = await scanDirectory(folderPath);
+    }
+    const errors = [];
+    const files = await scanDirectory(folderPath, [], errors);
+    if (errors.length > 0) incompleteRoots.add(folderPath);
     for (const filePath of files) {
       const key = normalizeScanPathKey(filePath);
       if (seen.has(key)) continue;
@@ -320,7 +327,7 @@ export async function collectDiskPaths(folderPaths) {
       diskPaths.push(filePath);
     }
   }
-  return diskPaths;
+  return { paths: diskPaths, incompleteRoots: [...incompleteRoots] };
 }
 
 // 主播放界面封面读取：复用磁盘 + 内存缓存与 dream-thumb:// 稳定协议 URL（768px 高清 JPEG），
