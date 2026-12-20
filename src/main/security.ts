@@ -147,7 +147,7 @@ export function isSafeLocalPath(targetPath: unknown): targetPath is string {
   return path.isAbsolute(targetPath);
 }
 
-function isWithinBaseDir(baseDir: string, candidate: string): boolean {
+export function isWithinBaseDir(baseDir: string, candidate: string): boolean {
   const baseNorm = normalizePathForCompare(baseDir);
   const targetNorm = normalizePathForCompare(candidate);
   const rel = path.relative(baseNorm, targetNorm);

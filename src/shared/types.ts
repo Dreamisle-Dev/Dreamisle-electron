@@ -409,6 +409,7 @@ export interface FolderSyncResult {
   added: number;
   removed: number;
   playlist: Song[];
+  incompleteRoots?: number;
 }
 
 export interface TrayMenuMetrics {
@@ -483,7 +484,7 @@ export interface DreamApi {
   setPerformanceMode(enabled: boolean): Promise<boolean>;
   setVinylHole(enabled: boolean): Promise<boolean>;
   addFolder(): Promise<{ playlist: Song[]; duplicate: boolean }>;
-  removeFolder(folderPath: string): Promise<{ playlist: Song[] }>;
+  removeFolder(folderPath: string): Promise<{ playlist: Song[]; incompleteRoots?: number }>;
   onWindowVisibilityChanged(callback: (visible: boolean) => void): Unsubscribe;
   onTrayPlayPause(callback: () => void): Unsubscribe;
   onTrayNext(callback: () => void): Unsubscribe;
