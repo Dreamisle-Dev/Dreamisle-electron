@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./out/.tsbuildinfo/renderer.tsbuildinfo",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "references": [
+    { "path": "./packages/dreamisle-plugin-sdk" },
+    { "path": "./packages/lyrics-without-credits" },
+    { "path": "./packages/universal-lyric-parser" },
+    { "path": "./tsconfig.shared.json" }
+  ],
+  "include": [
+    "src/types/**/*.d.ts",
+    "src/renderer/**/*.ts",
+    "src/lyrics/lyrics-window-renderer.ts",
+    "src/taskbar/taskbar-renderer.ts",
+    "src/tray/tray-menu.ts"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/dreamisle-plugin-sdk" },
+    { "path": "./packages/electron-taskbar-widget" },
+    { "path": "./packages/lyrics-without-credits" },
+    { "path": "./packages/universal-lyric-parser" },
+    { "path": "./tsconfig.shared.json" },
+    { "path": "./tsconfig.main.json" },
+    { "path": "./tsconfig.preload.json" },
+    { "path": "./tsconfig.renderer.json" }
+  ]
+}

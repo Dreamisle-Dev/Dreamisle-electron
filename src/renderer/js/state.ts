@@ -1,0 +1,166 @@
+// 渲染进程共享状态：feature 模块 import 后直接读写。
+// 所有权约定 —— songs/currentIndex/playMode 归 playlist 与 playback，歌词状态归 lyrics.js，
+// currentLyricsStyle/systemFonts 归 settings.js，equalizer 归 equalizer.js。
+import { DEFAULT_EQ } from '../../shared/equalizer.js';
+import { DEFAULT_LYRICS_STYLE } from '../../shared/lyrics-style.js';
+import type { LetterIndexEntry } from '../../shared/initial-letter.js';
+import type {
+  ActiveQueue,
+  AggregatedPluginContributions,
+  AppLyricLine,
+  EqualizerSettings,
+  LyricsStyle,
+  Playlist,
+  PlayModeIndex,
+  PluginSummary,
+  Song,
+  SortMode,
+} from '../../shared/types.js';
+
+export type RendererActiveQueue =
+  | ActiveQueue
+  | { type: 'online-playlist'; id: string; pluginId?: string; title?: string };
+
+export interface FilteredSong extends Song {
+  originalIndex: number;
+}
+
+export interface AppState {
+  // 播放列表
+  originalSongs: Song[];
+  songs: Song[];
+  currentIndex: number;
+  playMode: PlayModeIndex;
+  sortMode: SortMode;
+  letterIndex: LetterIndexEntry[];
+
+  // 自定义歌单
+  activeQueue: RendererActiveQueue;
+  musicFolders: string[];
+  librarySongs: Song[];
+  playlists: Playlist[];
+  playlistsView: 'list' | 'detail';
+  detailPlaylistId: string | null;
+  dragSong: Song | null;
+  dragAutoOpenedDrawer: boolean;
+
+  // 播放进度
+  isDragging: boolean;
+  scrubProgress: number | null;
+  volumeTimeout: ReturnType<typeof setTimeout> | null;
+
+  // 歌词
+  currentLyrics: AppLyricLine[];
+  currentLineIndex: number;
+  lyricDoms: HTMLElement[];
+  lastDesktopText: string | null;
+  isUserScrolling: boolean;
+  userScrollTimeout: ReturnType<typeof setTimeout> | null;
+  showLyricsTranslation: boolean;
+
+  // 封面
+  currentCoverBlobUrl: string | null;
+
+  // 环境光鼠标跟随
+  mouseX: number;
+  mouseY: number;
+  targetMouseX: number;
+  targetMouseY: number;
+  isAnimating: boolean;
+
+  // 虚拟列表
+  filteredSongs: FilteredSong[];
+  vsStartIndex: number;
+  vsEndIndex: number;
+
+  // 窗口模式追踪
+  isMiniMode: boolean;
+  isFullscreen: boolean;
+
+  // 设置
+  currentLyricsStyle: LyricsStyle;
+  systemFonts: string[] | null;
+  fontsLoadFailed: boolean;
+  equalizer: EqualizerSettings;
+
+  // 插件状态与声明式扩展贡献缓存（由主进程同步）
+  plugins: PluginSummary[];
+  pluginContributions: AggregatedPluginContributions;
+
+  // 同步提示 toast
+  syncToastTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export const state: AppState = {
+  // 播放列表
+  originalSongs: [], // 保存最原始物理读取顺序的备份
+  songs: [],
+  currentIndex: -1,
+  playMode: 0,
+  sortMode: 'title', // 'title' | 'artist' | 'random' | 'custom' | 'album'；字母索引只在 title/artist 下有意义
+  letterIndex: [], // [{ letter, index }]，按当前排序算出的每组首行下标
+
+  // 自定义歌单
+  activeQueue: { type: 'library' }, // { type: 'library' } | { type: 'playlist', id } | { type: 'custom' } | { type: 'folder', path } | { type: 'album', key }
+  musicFolders: [], // 设置的曲库根目录，用于左侧文件夹树
+  librarySongs: [], // 曲库缓存:activeQueue 为歌单时与播放队列解耦
+  playlists: [], // 歌单缓存副本(主进程为唯一数据源)
+  playlistsView: 'list', // 'list' | 'detail'
+  detailPlaylistId: null,
+  dragSong: null, // 从右侧列表拖出的歌曲
+  dragAutoOpenedDrawer: false, // 拖拽时自动展开的左抽屉需在 dragend 恢复原状
+
+  // 播放进度
+  isDragging: false,
+  scrubProgress: null, // 拖动进度条预览期间的 0..1 比例，供实时频谱同步展开宽度
+  volumeTimeout: null,
+
+  // 歌词
+  currentLyrics: [],
+  currentLineIndex: -1,
+  lyricDoms: [],
+  lastDesktopText: null, // 去重：仅在实际变化时向主进程推送桌面歌词
+  isUserScrolling: false,
+  userScrollTimeout: null,
+  showLyricsTranslation: true, // 歌词翻译开关(启动时由设置初始化)
+
+  // 封面
+  currentCoverBlobUrl: null,
+
+  // 环境光鼠标跟随
+  mouseX: 50,
+  mouseY: 50,
+  targetMouseX: 50,
+  targetMouseY: 50,
+  isAnimating: false,
+
+  // 虚拟列表
+  filteredSongs: [],
+  vsStartIndex: 0,
+  vsEndIndex: 0,
+
+  // 窗口模式追踪
+  isMiniMode: false,
+  isFullscreen: false,
+
+  // 设置
+  currentLyricsStyle: { ...DEFAULT_LYRICS_STYLE },
+  systemFonts: null,
+  fontsLoadFailed: false,
+  equalizer: { ...DEFAULT_EQ, gains: [...DEFAULT_EQ.gains] }, // 启动时由主进程配置覆盖
+
+  // 插件状态与声明式扩展贡献缓存（由主进程同步）
+  plugins: [],
+  pluginContributions: {
+    contextMenu: [],
+    drawerSections: [],
+    commands: [],
+    eqPresets: [],
+  },
+
+  // 同步提示 toast
+  syncToastTimer: null,
+};
+
+export { DEFAULT_LYRICS_STYLE };
+export const ITEM_HEIGHT = 62;

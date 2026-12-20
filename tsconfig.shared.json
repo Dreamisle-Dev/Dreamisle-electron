@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./out/.tsbuildinfo/shared.tsbuildinfo",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "references": [
+    { "path": "./packages/dreamisle-plugin-sdk" },
+    { "path": "./packages/electron-taskbar-widget" },
+    { "path": "./packages/lyrics-without-credits" },
+    { "path": "./packages/universal-lyric-parser" }
+  ],
+  "include": ["src/types/**/*.d.ts", "src/shared/**/*.ts", "src/taskbar/taskbar-gap.ts"]
+}

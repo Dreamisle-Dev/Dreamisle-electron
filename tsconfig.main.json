@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./out/.tsbuildinfo/main.tsbuildinfo",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "references": [
+    { "path": "./packages/dreamisle-plugin-sdk" },
+    { "path": "./packages/electron-taskbar-widget" },
+    { "path": "./tsconfig.shared.json" }
+  ],
+  "include": [
+    "src/types/**/*.d.ts",
+    "src/main/**/*.ts",
+    "src/lyrics/lyrics-window.ts",
+    "src/taskbar/taskbar-lyrics.ts",
+    "src/taskbar/taskbar-log.ts",
+    "src/taskbar/taskbar-win32.ts",
+    "src/menubar/**/*.ts"
+  ]
+}
