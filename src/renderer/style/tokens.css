@@ -24,13 +24,13 @@
   --ink4: light-dark(rgba(46, 39, 57, 0.44), rgba(255, 255, 255, 0.6));
 
   /*
-    * 歌词专用墨色，与 UI 的 --ink 分开：歌词压在氛围色上还要叠一层 blur，对比度余量
-    * 最小 —— 浅色侧必须回到纯黑。深色侧取值与 --ink 一致。
+    * 歌词专用墨色，与 UI 的 --ink 分开：切歌后会由 theme.ts 根据封面光场动态覆写为
+    * 对比互补的柔和墨色；此处是无封面/启动前的默认兜底值（柔和深墨 / 暖白，避免死黑刺白）。
   */
-  --lyric-1: light-dark(#000000, #ffffff);
-  --lyric-2: light-dark(rgba(0, 0, 0, 0.7), rgba(255, 255, 255, 0.72));
-  --lyric-3: light-dark(rgba(0, 0, 0, 0.66), rgba(255, 255, 255, 0.6));
-  --lyric-4: light-dark(rgba(0, 0, 0, 0.5), rgba(255, 255, 255, 0.6));
+  --lyric-1: light-dark(#1e1b26, #f5f2f8);
+  --lyric-2: light-dark(rgba(30, 27, 38, 0.72), rgba(245, 242, 248, 0.72));
+  --lyric-3: light-dark(rgba(30, 27, 38, 0.66), rgba(245, 242, 248, 0.62));
+  --lyric-4: light-dark(rgba(30, 27, 38, 0.52), rgba(245, 242, 248, 0.56));
 
   /* 底色要比面板压深一档，否则面板浮不起来，整屏糊成一片白。 */
   --base: light-dark(#f3eef6, #301c34);

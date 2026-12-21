@@ -1,12 +1,7 @@
 import type { ThemeMode } from '../../shared/types.js';
+import { computeAdaptiveLyricColors, type RgbColor } from '../../shared/lyric-color.js';
 import { state } from './state.js';
 import { canvas } from './dom.js';
-
-interface RgbColor {
-  r: number;
-  g: number;
-  b: number;
-}
 
 interface ColorBucket {
   r: number;
@@ -54,14 +49,24 @@ function setCachedPalette(src: string, palette: RgbColor[]): void {
   }
 }
 
+const LYRIC_COLOR_VARS = ['--lyric-1', '--lyric-2', '--lyric-3', '--lyric-4'] as const;
+
 function applyPaletteToRoot(palette: RgbColor[]): void {
   lastPalette = palette;
   const root = document.documentElement;
+  const light = isLightTheme();
   // 浅色模式的色斑本身就要更透：白遮罩盖深色斑等于去饱和，会洗成惨白
-  const alphas = isLightTheme() ? [0.72, 0.68, 0.6, 0.56] : [0.9, 0.85, 0.72, 0.66];
+  const alphas = light ? [0.72, 0.68, 0.6, 0.56] : [0.9, 0.85, 0.72, 0.66];
   palette.forEach((c, i) => {
     root.style.setProperty(`--c${i + 1}`, `rgba(${c.r}, ${c.g}, ${c.b}, ${alphas[i]})`);
   });
+
+  // 同步生成与当前封面光场对比互补的柔和歌词墨色，避免纯黑/纯白在强氛围背景上显得生硬
+  const lyricColors = computeAdaptiveLyricColors(palette, light);
+  root.style.setProperty('--lyric-1', lyricColors.lyric1);
+  root.style.setProperty('--lyric-2', lyricColors.lyric2);
+  root.style.setProperty('--lyric-3', lyricColors.lyric3);
+  root.style.setProperty('--lyric-4', lyricColors.lyric4);
 }
 
 function refreshAmbientForTheme(): void {
@@ -220,9 +225,11 @@ export function updateThemeColor(
   lastCoverSrc = src || null;
   const root = document.documentElement;
   if (!src) {
-    // 移除内联覆盖，回落到 tokens.css 里按主题定义的默认色斑
+    // 移除内联覆盖，回落到 tokens.css 里按主题定义的默认色斑与歌词墨色
     lastPalette = null;
-    for (const v of ['--c1', '--c2', '--c3', '--c4']) root.style.removeProperty(v);
+    for (const v of ['--c1', '--c2', '--c3', '--c4', ...LYRIC_COLOR_VARS]) {
+      root.style.removeProperty(v);
+    }
     return;
   }
 

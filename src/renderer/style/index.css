@@ -1815,11 +1815,11 @@ body.mini-mode .mini-lyric {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--ink2);
+  color: var(--lyric-2);
   /*
     * 渐变：离当前句越远越糊、也越暗（同主界面，值由 writeMiniLyrics 写进变量）。
     * 四行距离只有 0/1/2，所以实际取值是 0/0.35/0.70 与 1/0.88/0.76。
-    * 这里的底色本来就用 --ink2 压过一道，所以再叠亮度会偏暗 —— 是有意的。
+    * 这里的底色跟随 --lyric-* 自适应互补墨色，与小窗背景色场自然协调。
   */
   filter: blur(var(--lyric-blur, 0px));
   opacity: var(--lyric-dim, 1);
@@ -1833,7 +1833,7 @@ body.mini-mode .mini-lyric.now {
   font-size: 16px;
   font-weight: 650;
   line-height: 1.5;
-  color: var(--ink1);
+  color: var(--lyric-1);
 }
 
 body.mini-mode .mini-lyric.now .lyric-word {
@@ -1842,22 +1842,22 @@ body.mini-mode .mini-lyric.now .lyric-word {
 }
 
 body.mini-mode .mini-lyric.now .lyric-word.todo {
-  color: color-mix(in srgb, var(--ink1) 40%, transparent);
+  color: color-mix(in srgb, var(--lyric-1) 40%, transparent);
 }
 
 body.mini-mode .mini-lyric.now .lyric-word.done {
-  color: var(--ink1);
+  color: var(--lyric-1);
 }
 
 body.mini-mode .mini-lyric.now .lyric-word.sweeping {
   --wp-feather: 0.4em;
   background-image: linear-gradient(
     90deg,
-    var(--ink1) 0%,
-    var(--ink1) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
-    color-mix(in srgb, var(--ink1) 40%, transparent)
+    var(--lyric-1) 0%,
+    var(--lyric-1) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--lyric-1) 40%, transparent)
       calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
-    color-mix(in srgb, var(--ink1) 40%, transparent) 100%
+    color-mix(in srgb, var(--lyric-1) 40%, transparent) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
