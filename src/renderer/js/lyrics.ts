@@ -582,6 +582,32 @@ function applyLineDepth(el: HTMLElement, dist: number): void {
   el.style.setProperty('--lyric-dim', `${Math.max(DIM_MIN, 1 - dist * DIM_STEP)}`);
 }
 
+// 将当前激活歌词行滚回视口中央；instant=true 时绕过 CSS scroll-behavior:smooth 直接落位
+// （用于从小窗/浮层返回、重渲染、窗口尺寸变化等场景，避免从顶部慢吞吞滑下来）。
+export function scrollActiveLyricIntoView({ instant = false }: { instant?: boolean } = {}): void {
+  if (
+    state.isUserScrolling ||
+    isMiniMode() ||
+    !lyricsScroll ||
+    !lyricsContainer ||
+    state.currentLineIndex === -1
+  ) {
+    return;
+  }
+  const activeLine = state.lyricDoms[state.currentLineIndex];
+  if (!activeLine || lyricsContainer.clientHeight <= 0) return;
+
+  const targetTop = Math.max(
+    0,
+    activeLine.offsetTop - lyricsContainer.clientHeight / 2 + activeLine.clientHeight / 2
+  );
+  if (instant) {
+    lyricsScroll.scrollTo({ top: targetTop, behavior: 'instant' as ScrollBehavior });
+  } else {
+    lyricsScroll.scrollTop = targetTop;
+  }
+}
+
 export function renderLyricsToDom(): void {
   if (!lyricsScroll) return;
   stopKaraokeLoop();
@@ -657,10 +683,7 @@ export function renderLyricsToDom(): void {
       startKaraokeLoop();
       // innerHTML = '' 会把 scrollTop 归零；行号没变时 syncLyrics 会提前 return，
       // 所以这里必须主动把当前行滚回视口中央。
-      if (!state.isUserScrolling && lyricsContainer) {
-        lyricsScroll.scrollTop =
-          activeEl.offsetTop - lyricsContainer.clientHeight / 2 + activeEl.clientHeight / 2;
-      }
+      scrollActiveLyricIntoView({ instant: true });
     }
     applyBlurGradient(); // 重渲染后模糊梯度也要补一遍（开关翻译会走到这里）
   } else {
@@ -711,10 +734,7 @@ export function syncLyrics(currentTime: number): void {
   if (activeIndex !== -1 && state.lyricDoms[activeIndex]) {
     const targetLine = state.lyricDoms[activeIndex];
     targetLine.classList.add('active');
-    if (!state.isUserScrolling && lyricsScroll && lyricsContainer) {
-      lyricsScroll.scrollTop =
-        targetLine.offsetTop - lyricsContainer.clientHeight / 2 + targetLine.clientHeight / 2;
-    }
+    scrollActiveLyricIntoView();
 
     refreshActiveWordRefs();
     setupLineMarquee(targetLine); // 激活行长文本水平跟随 / 滚动
@@ -918,12 +938,42 @@ export function bindLyricsEvents(): void {
     }
   });
 
-  // 监听全屏浮层遮挡 / 小窗模式 / 性能模式切换：被 F6 舞台等遮挡时停掉主界面逐字空跑，恢复可见时立刻对齐
+  // 监听全屏浮层遮挡 / 小窗模式 / 性能模式切换：
+  // 1. 小窗切回主窗口时 .lyrics-container 从 display:none 恢复，Chromium 会把 scrollTop 归零，
+  //    无论当前是否为逐字歌词，都必须立刻（并在下一帧窗口尺寸落定后）把当前行拉回居中；
+  // 2. 被 F6 舞台等遮挡时停掉主界面逐字空跑，恢复可见时立刻对齐。
   let lastViewKey = '';
+  let wasMiniMode = isMiniMode();
+  let wasOccluded = isMainLyricsOccluded();
+  let restoreScrollRafId = 0;
   const syncKaraokeViewState = (): void => {
-    const viewKey = `${isMiniMode() ? 1 : 0}:${isMainLyricsOccluded() ? 1 : 0}:${isPerformanceMode() ? 1 : 0}`;
+    const nowMini = isMiniMode();
+    const nowOccluded = isMainLyricsOccluded();
+    const viewKey = `${nowMini ? 1 : 0}:${nowOccluded ? 1 : 0}:${isPerformanceMode() ? 1 : 0}`;
     if (viewKey === lastViewKey) return;
     lastViewKey = viewKey;
+
+    const exitedMini = wasMiniMode && !nowMini;
+    const exitedOverlay = wasOccluded && !nowOccluded;
+    wasMiniMode = nowMini;
+    wasOccluded = nowOccluded;
+
+    if ((exitedMini || exitedOverlay) && !nowMini && !nowOccluded) {
+      const restoreLayout = (): void => {
+        if (isMiniMode() || isMainLyricsOccluded()) return;
+        if (state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
+          setupLineMarquee(state.lyricDoms[state.currentLineIndex]);
+        }
+        scrollActiveLyricIntoView({ instant: true });
+        syncActiveLineWords(audio?.currentTime ?? 0, { immediateFollow: true });
+      };
+      restoreLayout();
+      if (restoreScrollRafId) cancelAnimationFrame(restoreScrollRafId);
+      restoreScrollRafId = requestAnimationFrame(() => {
+        restoreScrollRafId = 0;
+        restoreLayout();
+      });
+    }
 
     if (!hasVisibleKaraokeTarget()) {
       stopKaraokeLoop();
@@ -931,7 +981,7 @@ export function bindLyricsEvents(): void {
     }
 
     audioClock.reset((Number(audio?.currentTime) || 0) * 1000);
-    if (!isMiniMode() && state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
+    if (!nowMini && state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
       setupLineMarquee(state.lyricDoms[state.currentLineIndex]);
     }
     syncActiveLineWords(audio?.currentTime ?? 0, { immediateFollow: true });
@@ -950,15 +1000,7 @@ export function bindLyricsEvents(): void {
       if (state.userScrollTimeout !== null) clearTimeout(state.userScrollTimeout);
       state.userScrollTimeout = setTimeout(() => {
         state.isUserScrolling = false;
-        if (
-          state.currentLineIndex !== -1 &&
-          state.lyricDoms[state.currentLineIndex] &&
-          lyricsContainer
-        ) {
-          const activeLine = state.lyricDoms[state.currentLineIndex];
-          lyricsScroll.scrollTop =
-            activeLine.offsetTop - lyricsContainer.clientHeight / 2 + activeLine.clientHeight / 2;
-        }
+        scrollActiveLyricIntoView();
       }, 3000);
     },
     { passive: true }
@@ -977,10 +1019,12 @@ export function bindLyricsEvents(): void {
     }
   });
 
-  // 窗口尺寸变化时重测激活行溢出(滚动距离与容器宽度相关)
+  // 窗口尺寸变化时重测激活行溢出并重新居中当前行（含退出小窗、最大化、全屏切换）
   window.addEventListener('resize', () => {
+    if (isMiniMode()) return;
     if (state.currentLineIndex !== -1 && state.lyricDoms[state.currentLineIndex]) {
       setupLineMarquee(state.lyricDoms[state.currentLineIndex]);
+      scrollActiveLyricIntoView({ instant: true });
       syncActiveLineWords(audio?.currentTime ?? 0, { immediateFollow: true });
     }
   });
