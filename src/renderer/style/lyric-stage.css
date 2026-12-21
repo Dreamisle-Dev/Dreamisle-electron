@@ -828,7 +828,11 @@ body.bar-hidden .ls-mode-switch {
   height: 100%;
   width: calc(var(--line-progress, 0) * 100%);
   border-radius: inherit;
-  background: var(--bar-fill);
+  background: linear-gradient(
+    90deg,
+    var(--lyric-1),
+    color-mix(in srgb, var(--lyric-1) 48%, transparent)
+  );
 }
 
 /* 逐字高亮：与主界面 .lyric-word 保持同一套连续阻尼波浪微浮与墨色羽化渐变 */

@@ -892,12 +892,20 @@ function syncActiveLineProgress(
   }
 
   const startMs = Number(line.time) || 0;
-  const endMs =
+  const fallbackEndMs =
     nextLine && Number.isFinite(nextLine.time) && nextLine.time > startMs
       ? nextLine.time
       : Number.isFinite(audio.duration) && audio.duration * 1000 > startMs
         ? audio.duration * 1000
         : startMs + 4000;
+  const lastWordEnd =
+    activeNode.words && activeNode.words.length > 0
+      ? activeNode.words[activeNode.words.length - 1].endTime
+      : NaN;
+  const endMs =
+    Number.isFinite(lastWordEnd) && lastWordEnd > startMs
+      ? Math.min(fallbackEndMs, lastWordEnd)
+      : fallbackEndMs;
   const progress = Math.min(1, Math.max(0, (timeMs - startMs) / Math.max(250, endMs - startMs)));
   activeNode.el.style.setProperty('--line-progress', progress.toFixed(4));
 }

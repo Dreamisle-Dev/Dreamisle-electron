@@ -429,6 +429,7 @@ body.bar-hidden .lyrics-container {
   font-size: calc(28 * var(--u));
   line-height: 1.28;
   color: var(--lyric-2);
+  transition: color 0.35s ease;
 }
 
 .lyric-translation {
@@ -436,6 +437,7 @@ body.bar-hidden .lyrics-container {
   font-size: calc(19 * var(--u));
   line-height: 1.3;
   color: var(--lyric-4);
+  transition: color 0.35s ease;
 }
 
 /*

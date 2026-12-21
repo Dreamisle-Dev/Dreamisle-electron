@@ -86,7 +86,7 @@ function writeMiniLyrics(activeIndex: number | null): void {
   MINI_LYRIC_SLOTS.forEach((el, i) => {
     if (!el) return;
     const line = activeIndex === null ? null : state.currentLyrics[activeIndex - MINI_NOW_SLOT + i];
-    const isNow = activeIndex !== null && i === MINI_NOW_SLOT;
+    const isNow = activeIndex !== null && activeIndex >= 0 && i === MINI_NOW_SLOT;
     if (
       isNow &&
       line &&
@@ -656,11 +656,18 @@ export function renderLyricsToDom(): void {
       if (!isStatic) {
         p.onclick = () => {
           if (!Number.isFinite(line.time)) return;
+          if (state.userScrollTimeout !== null) {
+            clearTimeout(state.userScrollTimeout);
+            state.userScrollTimeout = null;
+          }
+          state.isUserScrolling = false;
           const targetSec = Math.max(0, line.time / 1000);
           if (!audio || audio.paused) {
             resumeOrPlayCurrent({ seekToSec: targetSec });
           } else {
             audio.currentTime = targetSec;
+            audioClock.reset(targetSec * 1000);
+            syncLyrics(targetSec);
           }
         };
       } else {
@@ -760,7 +767,10 @@ export function syncLyrics(currentTime: number): void {
     mainWordFollow.detach();
     activeWords = null;
     activeWordSpans = [];
-    setMiniLyrics();
+    if (!state.isUserScrolling && lyricsScroll && !isMiniMode()) {
+      lyricsScroll.scrollTop = 0;
+    }
+    setMiniLyrics(-1);
     pushDesktopLyrics('');
   }
 }

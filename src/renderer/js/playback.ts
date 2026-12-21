@@ -237,7 +237,8 @@ function buildRecordPlayMeta(song: Song | null | undefined): SongSnapshot | null
     title: song.title || '',
     artist: song.artist || '',
     album: song.album || null,
-    duration: typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
+    duration:
+      typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
     url: song.url || '',
     source: 'plugin',
     pluginId: song.pluginId || null,
@@ -315,7 +316,8 @@ function toLifecycleTrack(song: Song | null | undefined): LifecycleTrack | null 
     title: song.title || '',
     artist: song.artist || '',
     album: song.album || null,
-    duration: typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
+    duration:
+      typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
   };
 }
 
@@ -385,9 +387,9 @@ let lastStreamError: StreamErrorRecord | null = null; // { songUri, code, at }
 function isOnlineSong(song: Song | null | undefined): song is Song {
   return Boolean(
     song &&
-      (song.source === 'plugin' ||
-        (typeof song.path === 'string' && song.path.startsWith('dream-track://')) ||
-        (typeof song.url === 'string' && song.url.startsWith('dream-media://')))
+    (song.source === 'plugin' ||
+      (typeof song.path === 'string' && song.path.startsWith('dream-track://')) ||
+      (typeof song.url === 'string' && song.url.startsWith('dream-media://')))
   );
 }
 
@@ -551,7 +553,8 @@ export function resumeOrPlayCurrent({ seekToSec = null }: ResumeOrPlayOptions = 
   const song = state.songs[state.currentIndex];
   const online = isOnlineSong(song);
   const currentSec = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-  const hasSeekTarget = typeof seekToSec === 'number' && Number.isFinite(seekToSec) && seekToSec >= 0;
+  const hasSeekTarget =
+    typeof seekToSec === 'number' && Number.isFinite(seekToSec) && seekToSec >= 0;
   const targetSec = hasSeekTarget ? seekToSec : Math.max(currentSec, streamResumeTimeSec);
 
   const needsReload =
@@ -770,7 +773,8 @@ function buildCoverSongMeta(song: Song | null | undefined): SongSnapshot | null 
     title: song.title,
     artist: song.artist || '',
     album: song.album || null,
-    duration: typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
+    duration:
+      typeof song.duration === 'number' && Number.isFinite(song.duration) ? song.duration : null,
   } as SongSnapshot;
 }
 
@@ -853,7 +857,9 @@ function applyResolvedCover(
     }
     updateThemeColor(coverUrl, decodedImg);
     setMediaMetadata(song, coverUrl); // 系统浮层的封面
-    window.dispatchEvent(new CustomEvent<string | null>('dreamisle:cover-ready', { detail: coverUrl }));
+    window.dispatchEvent(
+      new CustomEvent<string | null>('dreamisle:cover-ready', { detail: coverUrl })
+    );
   } else {
     coverImg.style.display = 'none';
     coverImg.removeAttribute('src');
@@ -1251,7 +1257,10 @@ function bindProgressScrub(): void {
     }
   };
 
-  const endDrag = ({ commit = false, keepHover = false }: { commit?: boolean; keepHover?: boolean } = {}): void => {
+  const endDrag = ({
+    commit = false,
+    keepHover = false,
+  }: { commit?: boolean; keepHover?: boolean } = {}): void => {
     if (!state.isDragging) return;
     const target = dragTarget;
     const pointerId = dragPointerId;
@@ -1720,9 +1729,9 @@ export function bindPlaybackEvents(): void {
     lastSeekAt = Date.now();
   });
 
-  // 任务栏歌词：play/pause/seeking/seeked/ended 都是「立即补一拍」的时机，
-  // 不能等下一次 timeupdate，否则暂停或跳转后歌词条会慢半拍。
-  for (const event of ['play', 'pause', 'seeking', 'seeked', 'ended']) {
+  // 任务栏歌词：play/pause/seeking/seeked/ratechange/ended 都是「立即补一拍」的时机，
+  // 不能等下一次 timeupdate，否则暂停、跳转或变速后歌词条会慢半拍。
+  for (const event of ['play', 'pause', 'seeking', 'seeked', 'ratechange', 'ended']) {
     audio.addEventListener(event, () => pushTaskbarPlayback(true));
   }
 

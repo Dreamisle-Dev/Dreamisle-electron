@@ -47,6 +47,19 @@ body {
   margin-block: -0.12em;
   overflow-x: clip;
   overflow-y: visible;
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.capsule-viewport.line-change {
+  opacity: 0;
+  transform: translate3d(0, 2px, 0);
+  transition: none;
+}
+
+body.performance-mode .capsule-viewport {
+  transition: none;
 }
 
 .capsule-viewport.word-follow-viewport.follow-fade-left {

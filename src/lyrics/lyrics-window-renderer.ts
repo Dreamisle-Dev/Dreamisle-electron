@@ -32,6 +32,7 @@ const capsuleText = document.getElementById('capsuleText') as HTMLSpanElement;
 const capsuleSecond = document.getElementById('capsuleSecond') as HTMLSpanElement;
 
 let currentText = '';
+let lastDisplayedText = '';
 let secondText = '';
 let currentWords: LyricWordItem[] | null = null;
 let currentWordSpans: HTMLSpanElement[] = [];
@@ -145,6 +146,13 @@ function startLoop(): void {
   rafId = requestAnimationFrame(tick);
 }
 
+function replayLineTransition(): void {
+  if (performanceMode || !capsuleViewport) return;
+  capsuleViewport.classList.add('line-change');
+  void capsuleViewport.offsetWidth;
+  capsuleViewport.classList.remove('line-change');
+}
+
 function render({ remeasure = false }: { remeasure?: boolean } = {}): void {
   const hasText = Boolean(currentText && currentText.trim() !== '');
   const hasWords = hasText && Array.isArray(currentWords) && currentWords.length > 0;
@@ -160,13 +168,17 @@ function render({ remeasure = false }: { remeasure?: boolean } = {}): void {
     wordFollow.detach();
     currentWordSpans = [];
     lastWordRenderKey = '';
+    lastDisplayedText = '';
     capsuleText.textContent = '';
   } else if (hasWords && currentWords) {
     const lineChanged = lastWordRenderKey !== wordsKey;
     if (lineChanged) {
+      const textChanged = lastDisplayedText !== currentText;
       lastWordRenderKey = wordsKey;
+      lastDisplayedText = currentText;
       wordFollow.detach();
       currentWordSpans = renderWordSpans(capsuleText, currentWords, currentText);
+      if (textChanged) replayLineTransition();
     }
     if (lineChanged || remeasure) {
       measureWordFollow();
@@ -179,8 +191,11 @@ function render({ remeasure = false }: { remeasure?: boolean } = {}): void {
     wordFollow.detach();
     currentWordSpans = [];
     if (lastWordRenderKey !== wordsKey) {
+      const textChanged = lastDisplayedText !== currentText;
       lastWordRenderKey = wordsKey;
+      lastDisplayedText = currentText;
       capsuleText.textContent = currentText;
+      if (textChanged) replayLineTransition();
     }
   }
 
