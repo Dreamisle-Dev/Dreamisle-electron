@@ -1,15 +1,13 @@
 import { setLang, applyLang } from '../shared/i18n.js';
 import { normalizeLyricsStyle } from '../shared/lyrics-style.js';
-import { renderWordSpans, updateWordSpansProgress } from '../shared/lyric-word-dom.js';
+import {
+  WordFollowScroller,
+  getNextWordTransitionMs,
+  renderWordSpans,
+  updateWordSpansProgress,
+} from '../shared/lyric-word-dom.js';
+import { RemotePlaybackClock } from '../shared/lyric-clock.js';
 import type { DesktopLyricsLines, LyricsStyle, LyricWordItem } from '../shared/types.js';
-
-interface LyricsClock {
-  baseTimeMs: number;
-  basePerf: number;
-  playing: boolean;
-  rate: number;
-  songPath: string | null;
-}
 
 type IncomingLyricsTextPayload =
   | string
@@ -29,6 +27,7 @@ type IncomingLyricsStyle = Partial<LyricsStyle> & {
 };
 
 const capsule = document.getElementById('capsule') as HTMLDivElement;
+const capsuleViewport = document.getElementById('capsuleViewport') as HTMLSpanElement;
 const capsuleText = document.getElementById('capsuleText') as HTMLSpanElement;
 const capsuleSecond = document.getElementById('capsuleSecond') as HTMLSpanElement;
 
@@ -41,29 +40,37 @@ let lastWordRenderKey = '';
 let lines: DesktopLyricsLines = 1; // 1 = 单行，2 = 双行
 let performanceMode = false;
 let rafId = 0;
+let wordTimerId: ReturnType<typeof setTimeout> | null = null;
 
-let clock: LyricsClock = {
-  baseTimeMs: 0,
-  basePerf: performance.now(),
-  playing: false,
-  rate: 1,
-  songPath: null,
-};
-
-function currentTimeMs(): number {
-  if (!clock.playing) return clock.baseTimeMs;
-  return clock.baseTimeMs + (performance.now() - clock.basePerf) * clock.rate;
-}
+const clock = new RemotePlaybackClock();
+const wordFollow = new WordFollowScroller();
 
 function clockMatchesLine(): boolean {
   return !lineSongPath || !clock.songPath || clock.songPath === lineSongPath;
 }
 
-function syncWords(): void {
+function measureWordFollow(): void {
+  if (currentWords && currentWordSpans.length > 0 && capsuleViewport) {
+    wordFollow.attach(capsuleText, capsuleViewport, currentWordSpans, 0.42);
+  } else {
+    wordFollow.detach();
+  }
+}
+
+function syncWords({ immediateFollow = false }: { immediateFollow?: boolean } = {}): void {
   if (!currentWords || currentWordSpans.length === 0 || !clockMatchesLine()) return;
-  updateWordSpansProgress(currentWordSpans, currentWords, currentTimeMs(), {
-    smooth: !performanceMode,
+  const smooth = !performanceMode;
+  const res = updateWordSpansProgress(currentWordSpans, currentWords, clock.getTimeMs(), {
+    smooth,
+    lift: true,
+    immediate: immediateFollow,
   });
+  if (wordFollow.isFollowing()) {
+    wordFollow.update(res.activeIndex, res.activeProgress, {
+      immediate: immediateFollow,
+      smooth,
+    });
+  }
 }
 
 function stopLoop(): void {
@@ -71,15 +78,65 @@ function stopLoop(): void {
     cancelAnimationFrame(rafId);
     rafId = 0;
   }
+  if (wordTimerId !== null) {
+    clearTimeout(wordTimerId);
+    wordTimerId = null;
+  }
+}
+
+function schedulePerfWordTick(): void {
+  if (wordTimerId !== null) {
+    clearTimeout(wordTimerId);
+    wordTimerId = null;
+  }
+  if (!clock.playing || !currentWords || currentWordSpans.length === 0 || !clockMatchesLine()) {
+    return;
+  }
+  const nowMs = clock.getTimeMs();
+  const nextMs = getNextWordTransitionMs(currentWords, nowMs);
+  if (nextMs === null) return;
+
+  const delay = Math.max(16, Math.min(60000, Math.ceil((nextMs - nowMs) / clock.rate)));
+  wordTimerId = setTimeout(() => {
+    wordTimerId = null;
+    if (!clock.playing || !currentWords || currentWordSpans.length === 0 || !clockMatchesLine()) {
+      return;
+    }
+    syncWords({ immediateFollow: true });
+    if (performanceMode) schedulePerfWordTick();
+    else startLoop();
+  }, delay);
 }
 
 function startLoop(): void {
-  if (rafId || !currentWords || currentWordSpans.length === 0) return;
-  if (!clock.playing || !clockMatchesLine()) return;
+  if (!clock.playing || !currentWords || currentWordSpans.length === 0 || !clockMatchesLine()) {
+    stopLoop();
+    return;
+  }
+
+  // 性能模式不跑 60fps rAF，只在下一词边界按单次定时器唤醒
+  if (performanceMode) {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    schedulePerfWordTick();
+    return;
+  }
+
+  if (wordTimerId !== null) {
+    clearTimeout(wordTimerId);
+    wordTimerId = null;
+  }
+  if (rafId) return;
 
   const tick = (): void => {
     rafId = 0;
     if (!clock.playing || !currentWords || currentWordSpans.length === 0 || !clockMatchesLine()) {
+      return;
+    }
+    if (performanceMode) {
+      schedulePerfWordTick();
       return;
     }
     syncWords();
@@ -88,31 +145,38 @@ function startLoop(): void {
   rafId = requestAnimationFrame(tick);
 }
 
-function render(): void {
+function render({ remeasure = false }: { remeasure?: boolean } = {}): void {
   const hasText = Boolean(currentText && currentText.trim() !== '');
   const hasWords = hasText && Array.isArray(currentWords) && currentWords.length > 0;
   const wordsKey =
     hasWords && currentWords
-      ? `${lineSongPath || ''}\u0000${currentText}\u0000${currentWords[0].time}:${currentWords.length}`
+      ? `${lineSongPath || ''}\u0000${currentText}\u0000${currentWords[0].time}:${currentWords[currentWords.length - 1].endTime}:${currentWords.length}`
       : hasText
         ? `plain\u0000${currentText}`
         : '';
 
   if (!hasText) {
     stopLoop();
+    wordFollow.detach();
     currentWordSpans = [];
     lastWordRenderKey = '';
     capsuleText.textContent = '';
   } else if (hasWords && currentWords) {
-    if (lastWordRenderKey !== wordsKey) {
+    const lineChanged = lastWordRenderKey !== wordsKey;
+    if (lineChanged) {
       lastWordRenderKey = wordsKey;
+      wordFollow.detach();
       currentWordSpans = renderWordSpans(capsuleText, currentWords, currentText);
     }
-    syncWords();
+    if (lineChanged || remeasure) {
+      measureWordFollow();
+    }
+    syncWords({ immediateFollow: lineChanged || remeasure });
     if (clock.playing && clockMatchesLine()) startLoop();
     else stopLoop();
   } else {
     stopLoop();
+    wordFollow.detach();
     currentWordSpans = [];
     if (lastWordRenderKey !== wordsKey) {
       lastWordRenderKey = wordsKey;
@@ -148,27 +212,7 @@ window.lyricsApi.onText((payload) => {
 });
 
 window.lyricsApi.onPlayback((playback) => {
-  if (!playback || typeof playback !== 'object') {
-    clock = {
-      baseTimeMs: 0,
-      basePerf: performance.now(),
-      playing: false,
-      rate: 1,
-      songPath: null,
-    };
-    stopLoop();
-    return;
-  }
-
-  const rate = Number(playback.rate);
-  clock = {
-    baseTimeMs: Number(playback.currentTimeMs) || 0,
-    basePerf: performance.now(),
-    playing: !!playback.playing,
-    rate: Number.isFinite(rate) && rate > 0 ? rate : 1,
-    songPath: typeof playback.songPath === 'string' ? playback.songPath : null,
-  };
-
+  clock.update(playback);
   syncWords();
   if (clock.playing && currentWords && currentWordSpans.length > 0 && clockMatchesLine()) {
     startLoop();
@@ -188,7 +232,7 @@ window.lyricsApi.onStyle((style) => {
   const raw: IncomingLyricsStyle = style || {};
   const s = normalizeLyricsStyle(raw);
   lines = raw.lines === 2 ? 2 : 1;
-  performanceMode = raw.performance === true;
+  performanceMode = raw.performance === true || raw.performanceMode === true;
   document.body.classList.toggle('performance-mode', performanceMode);
   document.documentElement.style.setProperty('--capsule-bg', `rgba(0, 0, 0, ${s.bgOpacity / 100})`);
   document.documentElement.style.setProperty('--capsule-opacity', String(s.textOpacity / 100));
@@ -199,5 +243,19 @@ window.lyricsApi.onStyle((style) => {
   } else {
     document.documentElement.style.removeProperty('--capsule-font-family');
   }
-  render();
+  render({ remeasure: true });
 });
+
+window.addEventListener('resize', () => {
+  measureWordFollow();
+  syncWords({ immediateFollow: true });
+});
+
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready
+    .then(() => {
+      measureWordFollow();
+      syncWords({ immediateFollow: true });
+    })
+    .catch(() => {});
+}

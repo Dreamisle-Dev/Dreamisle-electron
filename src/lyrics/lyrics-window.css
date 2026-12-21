@@ -40,7 +40,44 @@ body {
   pointer-events: none;
 }
 
-.capsule > span {
+.capsule-viewport {
+  display: block;
+  max-width: 100%;
+  padding-block: 0.12em;
+  margin-block: -0.12em;
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.capsule-viewport.word-follow-viewport.follow-fade-left {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 20px, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 20px, #000 100%);
+}
+
+.capsule-viewport.word-follow-viewport.follow-fade-right {
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+}
+
+.capsule-viewport.word-follow-viewport.follow-fade-left.follow-fade-right {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    #000 20px,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    #000 20px,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+}
+
+#capsuleText,
+.capsule > .second {
   display: block;
   max-width: 100%;
   color: var(--capsule-color, #fff);
@@ -51,14 +88,30 @@ body {
   text-overflow: ellipsis;
 }
 
-.capsule > span .lyric-word {
-  display: inline;
+#capsuleText.word-follow {
+  display: inline-block;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  transform: translate3d(var(--karaoke-shift, 0px), 0, 0);
+  will-change: transform;
+}
+
+#capsuleText .lyric-word {
+  display: inline-block;
+  vertical-align: baseline;
   white-space: pre;
+  transform: translate3d(0, calc(var(--wl, 0) * -0.085em), 0)
+    scale(calc(1 + max(0, var(--wl, 0) - 0.96) * 0.08));
+  will-change: transform;
+  transition: none;
 }
 
 #capsuleText:has(.lyric-word) {
   text-shadow: none;
   filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.6));
+  padding-block: 0.12em;
+  margin-block: -0.12em;
 }
 
 body.performance-mode #capsuleText:has(.lyric-word) {
@@ -66,21 +119,28 @@ body.performance-mode #capsuleText:has(.lyric-word) {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 
-.capsule > span .lyric-word.todo {
-  color: color-mix(in srgb, var(--capsule-color, #fff) 45%, transparent);
+body.performance-mode #capsuleText .lyric-word {
+  transform: none !important;
+  transition: none !important;
 }
 
-.capsule > span .lyric-word.done {
+#capsuleText .lyric-word.todo {
+  color: color-mix(in srgb, var(--capsule-color, #fff) 42%, transparent);
+}
+
+#capsuleText .lyric-word.done {
   color: var(--capsule-color, #fff);
 }
 
-.capsule > span .lyric-word.sweeping {
+#capsuleText .lyric-word.sweeping {
+  --wp-feather: 0.42em;
   background-image: linear-gradient(
     90deg,
     var(--capsule-color, #fff) 0%,
-    var(--capsule-color, #fff) var(--wp-a, 0%),
-    color-mix(in srgb, var(--capsule-color, #fff) 45%, transparent) var(--wp-b, 0%),
-    color-mix(in srgb, var(--capsule-color, #fff) 45%, transparent) 100%
+    var(--capsule-color, #fff) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--capsule-color, #fff) 42%, transparent)
+      calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
+    color-mix(in srgb, var(--capsule-color, #fff) 42%, transparent) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;

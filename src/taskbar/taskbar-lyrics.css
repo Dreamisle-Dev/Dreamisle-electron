@@ -105,13 +105,24 @@ body.dark {
   filter: drop-shadow(var(--text-shadow));
 }
 
+body.performance-mode #line:has(.lyric-word) {
+  filter: none;
+  text-shadow: var(--text-shadow);
+}
+
+#line.word-follow {
+  animation: none !important;
+  transform: translate3d(var(--karaoke-shift, 0px), 0, 0);
+  will-change: transform;
+}
+
 .lyric-word {
   display: inline;
   white-space: pre;
 }
 
 .lyric-word.todo {
-  color: color-mix(in srgb, var(--line-color) 42%, transparent);
+  color: color-mix(in srgb, var(--line-color) 40%, transparent);
 }
 
 .lyric-word.done {
@@ -119,12 +130,14 @@ body.dark {
 }
 
 .lyric-word.sweeping {
+  --wp-feather: 0.42em;
   background-image: linear-gradient(
     90deg,
     var(--line-color) 0%,
-    var(--line-color) var(--wp-a, 0%),
-    color-mix(in srgb, var(--line-color) 42%, transparent) var(--wp-b, 0%),
-    color-mix(in srgb, var(--line-color) 42%, transparent) 100%
+    var(--line-color) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--line-color) 40%, transparent)
+      calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
+    color-mix(in srgb, var(--line-color) 40%, transparent) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
@@ -132,19 +145,21 @@ body.dark {
 }
 
 body.vertical .lyric-word.sweeping {
+  --wp-feather: 0.42em;
   background-image: linear-gradient(
     180deg,
     var(--line-color) 0%,
-    var(--line-color) var(--wp-a, 0%),
-    color-mix(in srgb, var(--line-color) 42%, transparent) var(--wp-b, 0%),
-    color-mix(in srgb, var(--line-color) 42%, transparent) 100%
+    var(--line-color) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--line-color) 40%, transparent)
+      calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
+    color-mix(in srgb, var(--line-color) 40%, transparent) 100%
   );
 }
 
 /* 换行瞬间先落到起始态（无过渡），移除类后由基础规则做 180ms 淡入 + 2px 上移 */
 #line.line-change {
   opacity: 0;
-  transform: translateY(2px);
+  transform: translate3d(var(--karaoke-shift, 0px), 2px, 0);
   transition: none;
 }
 

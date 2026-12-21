@@ -3,18 +3,21 @@
 // 不必依赖主窗口 timeupdate 的频率。只有显示内容真正变化时才改 DOM。
 import { resolveDisplay } from './taskbar-gap.js';
 import { sanitizeFontFamily } from '../shared/taskbar-style.js';
-import { renderWordSpans, updateWordSpansProgress } from '../shared/lyric-word-dom.js';
-import type {
-  LyricWordItem,
-  TaskbarLyricDocument,
-  TaskbarLyricPlayback,
-} from '../shared/types.js';
+import {
+  WordFollowScroller,
+  getNextWordTransitionMs,
+  renderWordSpans,
+  updateWordSpansProgress,
+} from '../shared/lyric-word-dom.js';
+import { RemotePlaybackClock } from '../shared/lyric-clock.js';
+import type { LyricWordItem, TaskbarLyricDocument, TaskbarLyricPlayback } from '../shared/types.js';
 
 interface TaskbarRuntimeConfig {
   fontFamily?: string;
   fontWeight?: number;
   textColor?: string;
   translationVisible?: boolean;
+  performanceMode?: boolean;
   verticalTaskbar?: boolean;
   fixedLength?: boolean;
   fixedAlign?: 'start' | 'end' | string;
@@ -35,13 +38,6 @@ interface TaskbarDisplaySnapshot {
   words: LyricWordItem[] | null;
 }
 
-interface TaskbarClock {
-  baseTimeMs: number;
-  basePerf: number;
-  playing: boolean;
-  rate: number;
-}
-
 interface PlaybackCursor {
   songPath: string | null;
   currentTimeMs: number;
@@ -60,8 +56,10 @@ let config: TaskbarRuntimeConfig | null = null;
 let doc: TaskbarLyricDocument | null = null;
 let playback: TaskbarLyricPlayback | null = null;
 let coverVisible = false;
-// 本地时钟基准：最近一拍播放状态的毫秒数与到达时的 performance.now()
-let clock: TaskbarClock = { baseTimeMs: 0, basePerf: performance.now(), playing: false, rate: 1 };
+let performanceMode = false;
+// 防回跳平滑时钟：主窗口 200ms 同步时平滑收束偏差，避免扫字边缘周期性回弹
+const clock = new RemotePlaybackClock();
+const wordFollow = new WordFollowScroller();
 // 上一次写进 DOM 的显示内容；rAF 每帧都会算，但只有变化时才动 DOM
 let lastRenderKey = '';
 let reportedWidth = -1;
@@ -72,28 +70,15 @@ let lineTimerId: ReturnType<typeof setTimeout> | null = null;
 // 复用游标对象，避免高频调度时每帧新建 playback 浅拷贝对象
 const playbackCursor: PlaybackCursor = { songPath: null, currentTimeMs: 0 };
 
-// 用一拍播放状态重置本地时钟。切歌时即使 songPath 与文档不一致也照常记录：
+// 用一拍播放状态更新本地平滑时钟。切歌时即使 songPath 与文档不一致也照常记录：
 // resolveDisplay 会拒绝拿它定位旧文档的歌词行。
 function applyPlayback(next: TaskbarLyricPlayback | null | undefined): void {
   playback = next || null;
-  if (!playback) {
-    clock = { baseTimeMs: 0, basePerf: performance.now(), playing: false, rate: 1 };
-    return;
-  }
-
-  const rawTimeMs = Number(playback.currentTimeMs);
-  const rate = Number(playback.rate);
-  clock = {
-    baseTimeMs: Number.isFinite(rawTimeMs) && rawTimeMs >= 0 ? rawTimeMs : 0,
-    basePerf: performance.now(),
-    playing: !!playback.playing,
-    rate: Number.isFinite(rate) && rate > 0 ? rate : 1,
-  };
+  clock.update(playback);
 }
 
 function currentTimeMs(): number {
-  if (!clock.playing) return clock.baseTimeMs;
-  return clock.baseTimeMs + (performance.now() - clock.basePerf) * clock.rate;
+  return clock.getTimeMs();
 }
 
 function resolveNow(): TaskbarDisplaySnapshot {
@@ -111,10 +96,10 @@ function replayLineTransition(): void {
   lineEl.classList.remove('line-change');
 }
 
-function updateDisplay(display: TaskbarDisplaySnapshot): void {
+function updateDisplay(display: TaskbarDisplaySnapshot): boolean {
   const wordsKey =
     display.mode === 'lyric' && Array.isArray(display.words) && display.words.length > 0
-      ? `${display.words[0].time}:${display.words.length}`
+      ? `${display.words[0].time}:${display.words[display.words.length - 1].endTime}:${display.words.length}`
       : '';
   const key = [
     display.mode,
@@ -125,7 +110,7 @@ function updateDisplay(display: TaskbarDisplaySnapshot): void {
     display.nextText,
     wordsKey,
   ].join('\u0000');
-  if (key === lastRenderKey) return;
+  if (key === lastRenderKey) return false;
   lastRenderKey = key;
 
   const titleMode = display.mode === 'title';
@@ -151,11 +136,12 @@ function updateDisplay(display: TaskbarDisplaySnapshot): void {
       ? display.words
       : null;
 
+  wordFollow.detach();
+
   if (nextWords) {
     const prevText = lineEl.textContent;
     currentWords = nextWords;
     currentWordSpans = renderWordSpans(lineEl, nextWords, primary);
-    updateWordSpansProgress(currentWordSpans, currentWords, currentTimeMs(), { smooth: true });
     if (prevText !== primary) replayLineTransition();
   } else {
     currentWords = null;
@@ -171,6 +157,7 @@ function updateDisplay(display: TaskbarDisplaySnapshot): void {
 
   applyMarquee();
   reportWidth();
+  return true;
 }
 
 // ── 宽度上报 ──
@@ -230,6 +217,7 @@ function ensureMarqueeKeyframes(durationSec: number): void {
 }
 
 function applyMarquee(): void {
+  wordFollow.detach();
   // 竖排文字沿 y 轴排，横排 marquee 的 translateX 不适用；先保持静态。
   if (config?.verticalTaskbar) {
     lineEl.classList.remove('marquee');
@@ -237,6 +225,16 @@ function applyMarquee(): void {
     lineEl.style.removeProperty('--marquee-duration');
     return;
   }
+
+  // 横排逐字超宽行优先跟随当前唱到的字平滑平移，避免盲目跑马灯把高亮字滚出视野
+  if (currentWords && currentWordSpans.length > 0 && textcolEl) {
+    lineEl.classList.remove('marquee');
+    lineEl.style.removeProperty('--marquee-distance');
+    lineEl.style.removeProperty('--marquee-duration');
+    wordFollow.attach(lineEl, textcolEl, currentWordSpans, 0.4);
+    return;
+  }
+
   const availableWidth = textcolEl?.clientWidth || window.innerWidth - 24 - coverZoneWidth();
   const overflow = lineEl.scrollWidth - availableWidth;
   if (overflow > 0) {
@@ -280,8 +278,10 @@ function applyConfig(next: unknown): void {
   config = (next as TaskbarRuntimeConfig | null | undefined) || {};
 
   const light = config.lightTaskbar !== false;
+  performanceMode = config.performanceMode === true;
   document.body.classList.toggle('light', light);
   document.body.classList.toggle('dark', !light);
+  document.body.classList.toggle('performance-mode', performanceMode);
   document.body.classList.toggle('vertical', config.verticalTaskbar === true);
   document.body.classList.toggle('fixed-length', config.fixedLength === true);
   document.body.classList.toggle('fixed-start', config.fixedAlign === 'start');
@@ -292,10 +292,11 @@ function applyConfig(next: unknown): void {
 
   // 翻译开关/字体/粗细/颜色/兜底文案都可能变化，强制重新渲染一次
   lastRenderKey = '';
-  syncNow();
+  syncNow({ immediateFollow: true });
   requestAnimationFrame(() => {
     applyMarquee();
     reportWidth();
+    syncNow({ immediateFollow: true });
   });
 }
 
@@ -310,10 +311,11 @@ function applyCover(url: unknown): void {
   }
   // 封面出现/消失会改变文字可用宽度，强制重算一次
   lastRenderKey = '';
-  syncNow();
+  syncNow({ immediateFollow: true });
   requestAnimationFrame(() => {
     applyMarquee();
     reportWidth();
+    syncNow({ immediateFollow: true });
   });
 }
 
@@ -323,10 +325,11 @@ coverEl.onerror = () => {
   coverEl.removeAttribute('src');
   coverEl.hidden = true;
   lastRenderKey = '';
-  syncNow();
+  syncNow({ immediateFollow: true });
   requestAnimationFrame(() => {
     applyMarquee();
     reportWidth();
+    syncNow({ immediateFollow: true });
   });
 };
 
@@ -355,14 +358,14 @@ function hasActiveTimedLyrics(): boolean {
 }
 
 // 按需驱动刷新：暂停/无时轴歌词时完全停机（0 rAF、0 定时唤醒）；
-// 逐字歌词播放期间使用 rAF 平滑推进；普通按行歌词按下一行边界单次定时唤醒。
+// 逐字歌词在普通模式下使用 rAF 平滑推进；性能模式或普通按行歌词按下一词/下一行边界单次定时唤醒（0 rAF）。
 function scheduleNextUpdate(display: TaskbarDisplaySnapshot): void {
   if (!hasActiveTimedLyrics()) {
     stopScheduler();
     return;
   }
 
-  if (currentWords && currentWordSpans.length > 0) {
+  if (currentWords && currentWordSpans.length > 0 && !performanceMode) {
     if (lineTimerId !== null) {
       clearTimeout(lineTimerId);
       lineTimerId = null;
@@ -380,10 +383,22 @@ function scheduleNextUpdate(display: TaskbarDisplaySnapshot): void {
     lineTimerId = null;
   }
 
+  const nowMs = currentTimeMs();
+  let nextEventMs: number | null = null;
+
+  if (currentWords && currentWordSpans.length > 0) {
+    nextEventMs = getNextWordTransitionMs(currentWords, nowMs);
+  }
+
   const nextIdx = display.lineIndex + 1;
   if (doc && nextIdx >= 0 && nextIdx < doc.lines.length) {
-    const remainingMs = (doc.lines[nextIdx].time - currentTimeMs()) / clock.rate;
-    const delay = Math.max(16, Math.min(60000, Math.ceil(remainingMs) + 4));
+    const lineBoundaryMs = doc.lines[nextIdx].time + 4;
+    nextEventMs = nextEventMs === null ? lineBoundaryMs : Math.min(nextEventMs, lineBoundaryMs);
+  }
+
+  if (nextEventMs !== null) {
+    const remainingMs = (nextEventMs - nowMs) / clock.rate;
+    const delay = Math.max(16, Math.min(60000, Math.ceil(remainingMs)));
     lineTimerId = setTimeout(() => {
       lineTimerId = null;
       syncNow();
@@ -391,11 +406,20 @@ function scheduleNextUpdate(display: TaskbarDisplaySnapshot): void {
   }
 }
 
-function syncNow(): void {
+function syncNow({ immediateFollow = false }: { immediateFollow?: boolean } = {}): void {
   const display = resolveNow();
-  updateDisplay(display);
+  const changed = updateDisplay(display);
   if (currentWords && currentWordSpans.length > 0) {
-    updateWordSpansProgress(currentWordSpans, currentWords, currentTimeMs(), { smooth: true });
+    const smooth = !performanceMode;
+    const res = updateWordSpansProgress(currentWordSpans, currentWords, currentTimeMs(), {
+      smooth,
+    });
+    if (wordFollow.isFollowing()) {
+      wordFollow.update(res.activeIndex, res.activeProgress, {
+        immediate: changed || immediateFollow,
+        smooth,
+      });
+    }
   }
   scheduleNextUpdate(display);
 }
@@ -419,6 +443,7 @@ window.taskbarApi.onCover(applyCover);
 window.addEventListener('resize', () => {
   applyMarquee();
   reportWidth();
+  syncNow({ immediateFollow: true });
 });
 
 if (document.fonts && document.fonts.ready) {
@@ -426,6 +451,7 @@ if (document.fonts && document.fonts.ready) {
     .then(() => {
       applyMarquee();
       reportWidth();
+      syncNow({ immediateFollow: true });
     })
     .catch(() => {});
 }

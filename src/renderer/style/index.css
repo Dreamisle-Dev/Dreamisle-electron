@@ -408,7 +408,8 @@ body.bar-hidden .lyrics-container {
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   /*
     * 渐变：离当前播放行越远，越糊、也越暗。两个量一起衰减 ——
     * 只糊不暗的话远处的行会「糊在原地」，像一块污渍而不是退到背景里。
@@ -447,14 +448,24 @@ body.bar-hidden .lyrics-container {
   color: var(--lyric-1);
 }
 
-/* 增强型 LRC 逐字高亮：非当前行保持整行默认灰阶与模糊层次，仅当前行呈现逐字扫过 */
+/* 增强型 LRC 逐字高亮：非当前行保持整行默认灰阶与模糊层次，当前行由逐帧阻尼波浪驱动柔和羽化与微浮 */
 .lyric-word {
-  display: inline;
+  display: inline-block;
+  vertical-align: baseline;
   white-space: pre;
+  transform: translate3d(0, 0, 0);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lyric-line.active .lyric-word {
+  transform: translate3d(0, calc(var(--wl, 0) * -0.09em), 0)
+    scale(calc(1 + max(0, var(--wl, 0) - 0.96) * 0.1));
+  will-change: transform;
+  transition: none;
 }
 
 .lyric-line.active .lyric-word.todo {
-  color: color-mix(in srgb, var(--lyric-1) 42%, transparent);
+  color: color-mix(in srgb, var(--lyric-1) 40%, transparent);
 }
 
 .lyric-line.active .lyric-word.done {
@@ -462,16 +473,25 @@ body.bar-hidden .lyrics-container {
 }
 
 .lyric-line.active .lyric-word.sweeping {
+  --wp-feather: 0.42em;
   background-image: linear-gradient(
     90deg,
     var(--lyric-1) 0%,
-    var(--lyric-1) var(--wp-a, 0%),
-    color-mix(in srgb, var(--lyric-1) 42%, transparent) var(--wp-b, 0%),
-    color-mix(in srgb, var(--lyric-1) 42%, transparent) 100%
+    var(--lyric-1) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--lyric-1) 40%, transparent)
+      calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
+    color-mix(in srgb, var(--lyric-1) 40%, transparent) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+/* 逐字超宽行：跟随当前唱到的字平滑平移（替代盲目往返跑马灯） */
+.lyric-text.word-follow {
+  animation: none !important;
+  transform: translate3d(var(--karaoke-shift, 0px), 0, 0);
+  will-change: transform;
 }
 
 .lyric-line.active .lyric-translation {
@@ -1816,8 +1836,13 @@ body.mini-mode .mini-lyric.now {
   color: var(--ink1);
 }
 
+body.mini-mode .mini-lyric.now .lyric-word {
+  transform: none;
+  transition: none;
+}
+
 body.mini-mode .mini-lyric.now .lyric-word.todo {
-  color: color-mix(in srgb, var(--ink1) 42%, transparent);
+  color: color-mix(in srgb, var(--ink1) 40%, transparent);
 }
 
 body.mini-mode .mini-lyric.now .lyric-word.done {
@@ -1825,12 +1850,14 @@ body.mini-mode .mini-lyric.now .lyric-word.done {
 }
 
 body.mini-mode .mini-lyric.now .lyric-word.sweeping {
+  --wp-feather: 0.4em;
   background-image: linear-gradient(
     90deg,
     var(--ink1) 0%,
-    var(--ink1) var(--wp-a, 0%),
-    color-mix(in srgb, var(--ink1) 42%, transparent) var(--wp-b, 0%),
-    color-mix(in srgb, var(--ink1) 42%, transparent) 100%
+    var(--ink1) calc(var(--wp, 0) * 100% + (var(--wp, 0) - 1) * var(--wp-feather)),
+    color-mix(in srgb, var(--ink1) 40%, transparent)
+      calc(var(--wp, 0) * 100% + var(--wp, 0) * var(--wp-feather)),
+    color-mix(in srgb, var(--ink1) 40%, transparent) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
@@ -3933,6 +3960,11 @@ body.performance-mode .lyric-line {
   transition:
     color 0.2s ease,
     opacity 0.2s ease;
+}
+
+body.performance-mode .lyric-word {
+  transform: none !important;
+  transition: none !important;
 }
 
 /*

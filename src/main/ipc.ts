@@ -96,12 +96,7 @@ import {
   updateMenubarLyricsDocument,
   setMenubarLyricsEnabled,
 } from '../menubar/menubar-lyrics.js';
-import {
-  emptyStats,
-  recordPlay,
-  pruneStats,
-  type PlayStatsData,
-} from '../shared/stats.js';
+import { emptyStats, recordPlay, pruneStats, type PlayStatsData } from '../shared/stats.js';
 import { loadPlaylists, refreshPlaylistsMetadata } from './playlists.js';
 import type {
   AppSettings,
@@ -278,9 +273,7 @@ function normalizePlaybackState(raw: unknown): PlaybackState | null {
       ? src.currentSongPath
       : null;
   const currentTime =
-    typeof src.currentTime === 'number' &&
-    Number.isFinite(src.currentTime) &&
-    src.currentTime >= 0
+    typeof src.currentTime === 'number' && Number.isFinite(src.currentTime) && src.currentTime >= 0
       ? src.currentTime
       : 0;
   const volume =
@@ -584,11 +577,12 @@ export function registerIpcHandlers(): void {
     return next;
   });
 
-  // 性能模式：主窗口由渲染进程自己切 body 类；桌面歌词是独立渲染进程，
-  // 这里主动重发一次样式，让它同步关掉胶囊的毛玻璃。
+  // 性能模式：主窗口由渲染进程自己切 body 类；桌面歌词与任务栏歌词是独立渲染进程，
+  // 这里主动重发一次样式/配置，让它们同步降级。
   handleMainIpc('settings:setPerformanceMode', (_event, enabled: unknown) => {
     const next = setPerformanceMode(enabled);
     refreshLyricsStyle();
+    refreshTaskbarLyricsConfig();
     return next;
   });
 
@@ -624,11 +618,7 @@ export function registerIpcHandlers(): void {
     const text =
       typeof payload === 'string' ? payload : typeof obj?.text === 'string' ? obj.text : '';
     const secondText =
-      typeof payload === 'string'
-        ? ''
-        : typeof obj?.secondText === 'string'
-          ? obj.secondText
-          : '';
+      typeof payload === 'string' ? '' : typeof obj?.secondText === 'string' ? obj.secondText : '';
     const prevText =
       typeof payload === 'string' ? '' : typeof obj?.prevText === 'string' ? obj.prevText : '';
     const translation =
@@ -648,11 +638,7 @@ export function registerIpcHandlers(): void {
           ? (obj.words as LyricWordItem[])
           : null;
     const songPath =
-      typeof payload === 'string'
-        ? null
-        : typeof obj?.songPath === 'string'
-          ? obj.songPath
-          : null;
+      typeof payload === 'string' ? null : typeof obj?.songPath === 'string' ? obj.songPath : null;
     setLyricsContent(text, secondText, words, songPath);
     // 菜单栏歌词复用桌面歌词的当前行文本，两者永远保持一致
     updateMenubarLyricsText(text);

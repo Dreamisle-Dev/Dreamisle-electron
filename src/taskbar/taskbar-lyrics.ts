@@ -18,6 +18,7 @@ import {
   getLanguage,
   getLyricsTranslation,
   getMusicFolders,
+  getPerformanceMode,
   getTaskbarLyricsSetting,
   getTaskbarLyricsStyle,
   setTaskbarLyricsSetting,
@@ -44,6 +45,7 @@ export interface TaskbarLyricsRendererConfig {
   fontWeight: TaskbarFontWeight;
   textColor: string;
   translationVisible: boolean;
+  performanceMode: boolean;
   verticalTaskbar: boolean;
   fixedLength: true;
   fixedAlign: 'start' | 'end';
@@ -95,6 +97,7 @@ function buildConfig(): TaskbarLyricsRendererConfig {
     fontWeight: style.fontWeight,
     textColor: style.textColor,
     translationVisible: getLyricsTranslation(),
+    performanceMode: getPerformanceMode(),
     verticalTaskbar: hostState.vertical,
     fixedLength: true,
     fixedAlign: hostState.align,
@@ -153,7 +156,8 @@ function buildDocSongMeta(doc: TaskbarLyricDocument | null): SongMetaInput | nul
     title: doc.title,
     artist: doc.artist || '',
     album: doc.album || null,
-    duration: typeof doc.duration === 'number' && Number.isFinite(doc.duration) ? doc.duration : null,
+    duration:
+      typeof doc.duration === 'number' && Number.isFinite(doc.duration) ? doc.duration : null,
   };
 }
 
@@ -219,7 +223,8 @@ async function loadCover(
 // 主窗口异步匹配到在线封面（例如插件刚启动或刚为本地无封面歌曲拉到封面）时，同步刷新任务栏封面
 export function syncTaskbarLyricsCover(songPath: unknown, coverUrl: unknown): void {
   if (!widget.isEnabled()) return;
-  if (typeof songPath !== 'string' || !songPath || typeof coverUrl !== 'string' || !coverUrl) return;
+  if (typeof songPath !== 'string' || !songPath || typeof coverUrl !== 'string' || !coverUrl)
+    return;
   if (lastDoc?.songPath !== songPath) return;
   if (lastCover === coverUrl) return;
   coverSongPath = songPath;

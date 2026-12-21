@@ -9,6 +9,7 @@ import { resumeOrPlayCurrent } from './playback.js';
 import { closeAlbums, closeOnlineExplore, closeSettings, closeStats } from './lazy-overlays.js';
 import universalLyricParser from '../../shared/universal-lyric-parser.js';
 import { renderWordSpans, updateWordSpansProgress } from '../../shared/lyric-word-dom.js';
+import { AudioSmoothClock } from '../../shared/lyric-clock.js';
 import type { AppLyricLine, LyricWordItem } from '../../shared/types.js';
 
 type LyricStageMode = 'ladder' | 'clock';
@@ -233,6 +234,7 @@ let cachedClockPivotPx = 330;
 const lineNodes = new Map<number, LineNode>();
 const lineMetrics = new Map<number, LineMetrics>();
 const upcomingNodes = new Map<number, HTMLDivElement>();
+const stageAudioClock = new AudioSmoothClock();
 
 function isPerformanceMode(): boolean {
   return document.body.classList.contains('performance-mode');
@@ -871,7 +873,8 @@ function refreshClockPivot(): void {
 function syncActiveLineProgress(
   lines: readonly AppLyricLine[],
   liveIndex: number,
-  timeMs: number
+  timeMs: number,
+  immediate = false
 ): void {
   const activeNode = liveIndex >= 0 ? lineNodes.get(liveIndex) : null;
   if (!activeNode || !activeNode.el.classList.contains('is-active')) return;
@@ -881,7 +884,11 @@ function syncActiveLineProgress(
   const smooth = !isPerformanceMode();
 
   if (activeNode.words && activeNode.wordSpans.length > 0) {
-    updateWordSpansProgress(activeNode.wordSpans, activeNode.words, timeMs, { smooth });
+    updateWordSpansProgress(activeNode.wordSpans, activeNode.words, timeMs, {
+      smooth,
+      lift: true,
+      immediate,
+    });
   }
 
   const startMs = Number(line.time) || 0;
@@ -1051,7 +1058,7 @@ function updateClockModeFrame(
     updateWatermarkAndIndex(targetIndex);
   }
 
-  syncActiveLineProgress(lines, liveIndex, timeMs);
+  syncActiveLineProgress(lines, liveIndex, timeMs, immediate);
 }
 
 // 云阶模式：动态高度无重叠阶梯排布 + 宽屏右侧「将至」列
@@ -1329,7 +1336,7 @@ function updateLadderWindow(
     updateUpcomingRail(centerIndex, { immediate });
   }
 
-  syncActiveLineProgress(lines, liveIndex, timeMs);
+  syncActiveLineProgress(lines, liveIndex, timeMs, immediate);
 }
 
 function handleResize(): void {
@@ -1414,21 +1421,24 @@ function startLoop(): void {
       syncLyricsSource();
     }
 
-    const timeSec = Number(audio.currentTime) || 0;
+    const timeMs = isPerformanceMode()
+      ? (Number(audio.currentTime) || 0) * 1000
+      : stageAudioClock.getTimeMs(audio, nowMs);
+    const timeSec = timeMs / 1000;
     if (currentMode === 'clock') {
       if (isPerformanceMode()) {
-        updateClockModeFrame(timeSec * 1000, nowMs);
+        updateClockModeFrame(timeMs, nowMs);
         updateAstrolabeHands(timeSec);
         schedulePerfClockTick();
         return;
       }
-      updateClockModeFrame(timeSec * 1000, nowMs);
+      updateClockModeFrame(timeMs, nowMs);
       updateAstrolabeHands(timeSec);
       rafId = requestAnimationFrame(tick);
       return;
     }
 
-    updateLadderWindow(timeSec * 1000);
+    updateLadderWindow(timeMs);
     if (shouldRunLadderLoop()) {
       rafId = requestAnimationFrame(tick);
     }
@@ -1557,6 +1567,7 @@ export function openLyricStage(): void {
   document.body.classList.add('lyric-stage-open');
 
   refreshClockPivot();
+  stageAudioClock.reset((Number(audio.currentTime) || 0) * 1000);
   syncSongMeta();
   syncLyricsSource();
   updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
@@ -1670,6 +1681,7 @@ export function bindLyricStageEvents(): void {
 
   window.addEventListener('dreamisle:song-changed', () => {
     if (!isLyricStageOpen()) return;
+    stageAudioClock.reset((Number(audio.currentTime) || 0) * 1000);
     syncSongMeta();
     syncLyricsSource();
     updateAstrolabeHands(Number(audio.currentTime) || 0, { force: true });
@@ -1699,12 +1711,14 @@ export function bindLyricStageEvents(): void {
 
   audio.addEventListener('play', () => {
     if (!isLyricStageOpen()) return;
+    stageAudioClock.reset((Number(audio.currentTime) || 0) * 1000);
     startLoop();
   });
 
   audio.addEventListener('pause', () => {
     if (!isLyricStageOpen()) return;
     const timeSec = Number(audio.currentTime) || 0;
+    stageAudioClock.reset(timeSec * 1000);
     if (currentMode === 'clock') {
       updateClockModeFrame(timeSec * 1000, performance.now());
       updateAstrolabeHands(timeSec);
@@ -1718,6 +1732,7 @@ export function bindLyricStageEvents(): void {
     if (!isLyricStageOpen()) return;
     clearBrowseMode();
     const timeSec = Number(audio.currentTime) || 0;
+    stageAudioClock.reset(timeSec * 1000);
     if (currentMode === 'clock') {
       updateClockModeFrame(timeSec * 1000, performance.now());
       updateAstrolabeHands(timeSec, { force: true });
@@ -1727,10 +1742,25 @@ export function bindLyricStageEvents(): void {
     startLoop();
   });
 
+  audio.addEventListener('ratechange', () => {
+    stageAudioClock.reset((Number(audio.currentTime) || 0) * 1000);
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (!isLyricStageOpen()) return;
-    if (document.hidden) stopLoop();
-    else startLoop();
+    if (document.hidden) {
+      stopLoop();
+    } else {
+      const timeSec = Number(audio.currentTime) || 0;
+      stageAudioClock.reset(timeSec * 1000);
+      if (currentMode === 'clock') {
+        updateClockModeFrame(timeSec * 1000, performance.now(), { immediate: true });
+        updateAstrolabeHands(timeSec, { force: true });
+      } else {
+        updateLadderWindow(timeSec * 1000, { immediate: true });
+      }
+      startLoop();
+    }
   });
 
   window.addEventListener('resize', handleResize);
